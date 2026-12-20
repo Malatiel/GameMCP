@@ -1,0 +1,273 @@
+// One foreground window, one request-owned pointer. Only the current request
+// can supply steps. Observations and persisted presets cannot create input.
+import {setTimeout as delay} from "node:timers/promises";
+import {createHash} from "node:crypto";
+import {probeSchema,validateProbes,readSignals} from "./signals.mjs";
+import {watchProfile} from "./watch-profiles.mjs";
+
+const ensure=(test,why)=>{if(!test)throw Error(why)};
+const idPattern=/^[a-z][a-z0-9._-]{0,39}$/;
+const named=new Set(["save","load"]);
+
+export function directorSchemas(z,crop,allowInput){
+  const id=z.string().regex(idPattern);
+  const tests=z.array(z.object({
+    probe:id,op:z.enum(["eq","lt","lte","gt","gte","changed"]),value:z.number().optional()
+  }).strict()).min(1).max(8);
+  const trigger={id,priority:z.number().int().min(0).max(100),when:tests,
+    stable:z.number().int().min(1).max(8).optional()};
+  const probes=z.array(probeSchema(z,crop)).min(1).max(48);
+  const rules=z.array(z.object(trigger).strict()).max(24);
+  const preset=z.object({probes,rules}).strict();
+  const pixel=z.number().int().min(0).max(32767);
+  const step=z.object({
+    input:z.object({action:z.enum(["mouse-left","mouse-right"]),x:pixel,y:pixel}).strict(),
+    guard:tests,expect:tests,settle:z.number().int().min(1).max(8).optional(),
+    timeoutMs:z.number().int().min(150).max(5000).optional()
+  }).strict();
+  const tasks=z.array(z.object({...trigger,require:tests.optional(),
+    steps:z.array(step).min(1).max(8)}).strict()).min(1).max(24);
+  const modes=["sample","watch","start","poll","stop","save","load"];
+  if(allowInput)modes.push("run");
+  const request=z.object({
+    mode:z.enum(modes),language:z.enum(["en-US","ru-RU"]).optional(),name:id.optional(),scheme:id.optional(),
+    probes:probes.optional(),rules:rules.optional(),proof:z.string().regex(/^[a-f0-9]{24}$/).optional(),
+    intervalMs:z.number().int().min(80).max(2000).optional(),
+    durationMs:z.number().int().min(150).max(30000).optional(),
+    ...(allowInput?{tasks:tasks.optional(),viewport:z.object({width:pixel.min(1),height:pixel.min(1)}).strict().optional()}: {})
+  }).strict();
+  return {request,parsePreset:args=>preset.parse(args)};
+}
+
+function validate({probes,rules,tasks=[]},io){
+  validateProbes(probes,io.width,io.height);
+  const byId=new Map(probes.map(p=>[p.id,p]));
+  const ids=new Set();
+  function conditions(tests,change){
+    for(const c of tests){
+      ensure(byId.has(c.probe),"Unknown probe: "+c.probe);
+      ensure(c.op==="changed"?change&&c.value===undefined:Number.isFinite(c.value),"Invalid comparison");
+    }
+  }
+  let count=0;
+  for(const entry of [...rules,...tasks]){
+    ensure(!ids.has(entry.id),"Duplicate rule or task");
+    ids.add(entry.id);
+    conditions(entry.when,true);
+    if(entry.require)conditions(entry.require,false);
+    for(const s of entry.steps??[]){
+      ensure(++count<=48,"Too many steps");
+      conditions(s.guard,false);
+      conditions(s.expect,true);
+      const {x,y}=s.input;
+      // A fresh, affirmative visual target check must cover the click. A
+      // negative text match or a resource counter cannot locate a button.
+      ensure(s.guard.some(c=>{
+        const {region:r,kind}=byId.get(c.probe);
+        if(x<r.x||y<r.y||x>=r.x+r.width||y>=r.y+r.height)return false;
+        if(r.width>320||r.height>180||r.width*r.height>32768)return false;
+        if(kind==="label")return c.op==="eq"&&c.value===1;
+        return kind==="color"&&(c.op==="gt"&&c.value>=0||
+          (c.op==="eq"||c.op==="gte")&&c.value>0);
+      }),"A positive guard must cover the pointer target");
+    }
+  }
+}
+
+export function prepareDirector(arg,io){
+  const {mode,probes,rules=[],tasks,viewport,name,scheme,language}=arg;
+  ensure(!["stop","poll"].includes(mode),"Control request cannot execute");
+  ensure(mode==="run"?!!tasks&&!!io.send:!tasks&&!viewport,"Input plan requires run and input permission");
+  if(mode==="run")ensure(viewport?.width===io.width&&viewport.height===io.height,"Viewport mismatch");
+  if(named.has(mode)||name){
+    ensure(name&&scheme&&language,"Specify name, scheme and language");
+    if(named.has(mode))ensure(!arg.durationMs&&!arg.intervalMs&&!arg.proof,"Unexpected preset options");
+    ensure(mode==="save"?!!probes:!probes&&!arg.rules,"Unexpected preset fields");
+    const parsePreset=value=>{
+      const parsed=io.parsePreset(value);
+      validate(parsed,io);
+      return parsed;
+    };
+    const stored=watchProfile({name,scheme,language,...(mode==="save"?
+      {mode,probes,rules}:{mode:"load"})},{...io,parsePreset});
+    const proof=createHash("sha256").update(JSON.stringify([io.profiles.game,io.patch,io.width,
+      io.height,scheme,language,name,stored.probes,stored.rules])).digest("hex").slice(0,24);
+    if(named.has(mode))return {saved:{...stored,proof}};
+    if(mode==="run"||arg.proof)ensure(arg.proof===proof,"Missing or stale watch proof");
+    if(mode==="run")ensure(/^keyboard-mouse(?:\.|$)/.test(scheme),"Mouse scheme required");
+    validate({...stored,tasks},io);
+    return {config:{...arg,probes:stored.probes,rules:stored.rules}};
+  }
+  ensure(!scheme&&!arg.proof&&probes,"Supply explicit probes for this observation");
+  validate({probes,rules,tasks},io);
+  return {config:arg};
+}
+
+// Unknown is never equivalent to zero. A missing baseline cannot prove a change.
+function matches(tests,values,base){
+  return tests.every(({probe,op,value})=>{
+    const v=values[probe];
+    if(!Number.isFinite(v))return false;
+    switch(op){
+      case "eq":return v===value;
+      case "gt":return v>value;
+      case "gte":return v>=value;
+      case "lt":return v<value;
+      case "lte":return v<=value;
+      case "changed":return Number.isFinite(base[probe])&&v!==base[probe];
+      default:return false;
+    }
+  });
+}
+
+// Keep only recent numeric state. Never reuse these values for a condition.
+function history(arg,io,now){
+  const {scope,width,height,patch,history}=io;
+  if(!history||!scope)return new Map();
+  const key=createHash("sha256").update(JSON.stringify([scope,width,height,patch,arg.language,arg.probes])).digest("hex");
+  for(const [k,v] of history)if(now-v.at>60000)history.delete(k);
+  const items=history.get(key)?.items??new Map();
+  history.delete(key);
+  history.set(key,{at:now,items});
+  if(history.size>8)history.delete(history.keys().next().value);
+  return items;
+}
+
+export async function runDirector(request,io){
+  const {saved,config:arg}=prepareDirector(request,io);
+  if(saved)return saved;
+  const {mode,probes,rules=[],tasks=[],durationMs=6000,intervalMs=120}=arg;
+  const clock=io.now??(()=>performance.now());
+  const wait=io.wait??(ms=>delay(ms,undefined,{signal:io.signal}));
+  const start=clock(),end=start+durationMs;
+  const recent=history(arg,io,start);
+  const initial=new Map(recent);
+  const entries=[...rules,...tasks].map(plan=>({plan,step:0,hits:0,state:"waiting"}))
+    .sort((a,b)=>b.plan.priority-a.plan.priority);
+  const queue=entries.filter(e=>e.plan.steps);
+  const elapsed=()=>Math.round(clock()-start);
+  const metrics={frames:0,hovers:0,attempts:0,verified:0,preemptions:0};
+  const events=[];
+  const base={};
+  let values={},active,pending,armed,interrupted=false;
+  function report(state,reason){
+    const stale={},previous={};
+    for(const [id,item] of recent){
+      if(values[id]===null)stale[id]={last:item.value,ageMs:Math.round(clock()-item.at)};
+      else if(initial.has(id)&&initial.get(id).value!==values[id])previous[id]=initial.get(id).value;
+    }
+    return {state,reason,values,...(Object.keys(stale).length?{stale}:{}),
+      ...(Object.keys(previous).length?{previous}:{}),
+      ...(queue.length?{tasks:queue.map(e=>({id:e.plan.id,state:e.state,verified:e.step}))}:{}),
+      events:events.slice(),metrics:{...metrics,ms:elapsed()}};
+  }
+  function note(type,entry){
+    events.push({ms:elapsed(),type,id:entry.plan.id,step:entry.step+1});
+  }
+  function stop(reason){
+    if(active)active.state=pending?"unconfirmed":"stopped";
+    return report("stopped",reason);
+  }
+  function expired(){
+    if(active)return stop(pending?"Unconfirmed input at deadline":"Deadline before input");
+    return report(interrupted?"interrupted":"timeout","Observation deadline");
+  }
+  async function tick(){
+    io.check();
+    const at=clock();
+    const frame=await io.frame();
+    io.check();
+    ensure(frame.width===io.width&&frame.height===io.height,"Viewport changed");
+    values=await readSignals(probes,frame,io);
+    io.check();
+    const now=clock();
+    metrics.frames++;
+    for(const [id,value] of Object.entries(values))
+      if(Number.isFinite(value)){
+        if(!Object.hasOwn(base,id))base[id]=value;
+        recent.set(id,{value,at});
+      }
+    if(now>=end)return expired();
+    if(pending){
+      if(now>pending.until)return stop("Effect timeout");
+      pending.hits=matches(pending.expect,values,pending.before)?pending.hits+1:0;
+      if(pending.hits>=pending.settle){
+        note("verified",active);
+        metrics.verified++;
+        active.step++;
+        pending=undefined;
+        if(active.step===active.plan.steps.length){
+          active.state="complete";
+          active=undefined;
+        }
+      }
+    }
+    if(interrupted&&!active)return report("interrupted","Replan remaining steps");
+    let best;
+    for(const entry of entries){
+      if(entry.state!=="waiting")continue;
+      entry.hits=matches(entry.plan.when,values,base)?entry.hits+1:0;
+      if(entry.hits>=(entry.plan.stable??1))best??=entry;
+    }
+    if(best&&(!active||best.plan.priority>active.plan.priority)){
+      if(active){
+        // Never resume an old sequence after another task may change selection.
+        note(pending?"interrupted-unconfirmed":"interrupted",active);
+        active.state=pending?"unconfirmed":"interrupted";
+        interrupted=true;
+        metrics.preemptions++;
+        if(pending){
+          note("alert",best);
+          return report("interrupted","Previous click unconfirmed. Recheck before "+best.plan.id);
+        }
+        pending=armed=undefined;
+        active=undefined;
+      }
+      if(!best.plan.steps){
+        note("alert",best);
+        return report("alert",best.plan.id);
+      }
+      active=best;
+      active.state="active";
+    }
+    if(mode==="sample")return report("sampled");
+    if(!active){
+      if(queue.length&&queue.every(e=>e.state==="complete"))return report("complete");
+      return;
+    }
+    if(pending)return;
+    const s=active.plan.steps[active.step];
+    if(active.step===0&&!matches(active.plan.when,values,base))return stop("Trigger changed");
+    if(active.plan.require&&!matches(active.plan.require,values,base))return stop("Task context changed");
+    if(!matches(s.guard,values,base))return stop("Guard failed");
+    if(s.expect.some(c=>!Number.isFinite(values[c.probe])))return stop("Effect baseline unknown");
+    if(matches(s.expect,values,values))return stop("Effect already present");
+    if(now-at>500)return stop("Stale observation");
+    io.check();
+    if(!armed){
+      // Let hover settle. The next frame rechecks the plan and all guards.
+      await io.send({...s.input,action:"hover"},frame);
+      metrics.hovers++;
+      armed=true;
+      return;
+    }
+    armed=false;
+    pending={before:values,expect:s.expect,until:now+(s.timeoutMs??1600),hits:0,settle:s.settle??1};
+    metrics.attempts++;
+    note("attempt",active);
+    await io.send(s.input,frame);
+    io.check();
+  }
+  try{
+    while(clock()<end){
+      const before=clock();
+      const done=await tick();
+      if(done)return done;
+      if(io.update)io.update(report("watching"));
+      await wait(Math.max(1,Math.min(end-clock(),intervalMs-(clock()-before))));
+    }
+    return expired();
+  }catch(error){
+    return stop(io.signal?.aborted?"Cancelled":String(error.message).slice(0,160));
+  }
+}

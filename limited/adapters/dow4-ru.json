@@ -1,0 +1,10 @@
+{
+  "id": "dow4-ru",
+  "executables": ["DawnOfWar4.exe"],
+  "language": "ru-RU",
+  "panels": [
+    {"id": "campaign-entry", "label": "КАМПАНИЯ"},
+    {"id": "home-entry", "label": "ДОМОЙ"},
+    {"id": "skirmish-entry", "label": "СТОЛКНОВЕНИЕ"}
+  ]
+}

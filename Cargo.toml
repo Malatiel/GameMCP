@@ -1,0 +1,231 @@
+[workspace]
+members = [".", "crates/engine-perception", "crates/engine-vba-bridge"]
+default-members = [".", "crates/engine-perception", "crates/engine-vba-bridge"]
+resolver = "3"
+
+[package]
+name = "desktop-touch-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "High-performance image diff engine for desktop-touch-mcp (napi-rs native addon)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "2", default-features = false, features = ["napi8"] }
+napi-derive = "2"
+crossbeam-channel = "0.5"
+crossbeam-queue = "0.3"
+bincode = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+
+# ADR-007 P5c-0b: root-owns-integration path. Root crate owns the L1 ring,
+# decodes EventEnvelope, and pushes pure data (FocusEvent etc.) into the
+# `engine-perception` crate's `L1Sink`. Reverse direction
+# (engine-perception → root) was rejected by Codex review v2 P1 because
+# it would drag napi/vision-gpu/windows-rs into engine-perception's
+# compile graph and break its "pure timely+DD compute crate" contract.
+engine-perception = { path = "crates/engine-perception" }
+
+# ADR-015 Phase 3: VBA Extensibility bridge — the root crate exposes
+# engine-vba-bridge's IDispatch-based Excel wrapper through napi-rs
+# (`src/vba_bridge.rs`). The bridge crate itself stays pure-COM with
+# no napi dependency so it can be reused outside the MCP host
+# (Phase 4 MCP tool / future Word/PowerPoint bridges) without
+# dragging the napi compile graph.
+engine-vba-bridge = { path = "crates/engine-vba-bridge" }
+
+# ── Visual GPU Phase 4 (ADR-005) ────────────────────────────────────────────
+# ORT 2.0.0-rc.12 (2026-03), pykeio/ort. directml feature で AMD/NVIDIA/Intel 全 DX12 GPU 対応。
+# WinML, ROCm/MIGraphX, CUDA, TensorRT, WebGPU, CoreML は build feature で opt-in。
+#
+# load-dynamic を採用:
+# - build 時に ONNX Runtime native library を要求しない (CI / msys2/gnu toolchain でも build 可)
+# - 実行時に DLL を `ORT_DYLIB_PATH` env または OrtEnvironment::builder で指定
+# - Windows では launcher zip に onnxruntime.dll + DirectML.dll を同梱 (Phase 4b)
+# - Linux/Mac は配布ターゲット外 (将来 ADR-008 で対応検討)
+ort = { version = "=2.0.0-rc.12", default-features = false, features = [
+    "std", "ndarray", "tracing", "load-dynamic", "tls-rustls",
+    "directml",
+    "api-22",
+], optional = true }
+
+# Phase 4b-5a-1: image preprocessing (bilinear resize for Florence-2 input) — gated under vision-gpu
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+# ndarray is already a transitive dep via ort (vision-gpu). Explicit listing
+# is required because Rust 2018+ does not make transitive deps directly usable
+# via `use ndarray::...` without an explicit entry in Cargo.toml.
+# Version is pinned to match ort's requirement (0.17.x). Not a new dependency.
+# Phase 4b-5a-3: gated under vision-gpu (optional dep).
+ndarray = { version = "0.17", optional = true }
+
+# Phase 4b-5a-2: Florence-2 BART tokenizer (HuggingFace official pure-Rust crate) — gated
+# default-features=false to disable: progressbar (cli only), http (network from_pretrained),
+# unstable_wasm. Keep `onig` for the ByteLevel BPE regex backend that Florence-2 uses.
+tokenizers = { version = "0.21", default-features = false, features = ["onig"], optional = true }
+
+# Phase 4b-5a-5: tracing for structured logging (R3: eprintln → tracing::warn! 統一) — gated
+# ort also uses tracing internally, so this adds virtually zero binary overhead.
+tracing = { version = "0.1", optional = true }
+
+# ── Visual GPU Phase 4b-2: WinML 統合は ADR-006 に移管 (2026-04-24) ──────────
+# 背景: `windows-app` crate は全バージョン yanked + microsoft/windows-app-rs
+# repo archived (Microsoft が WinAppSDK-Rust 開発停止を発表)。
+# 代替パス (windows-bindgen 自前生成 / 完全手動 COM binding) は 1 batch の
+# 範囲を大きく超えるため、独立 ADR-006 として切り出し。
+# ep_select の winml_attempt は Phase 4b-1 時点の stub (常に Err) を維持、
+# cascade は DirectML (Layer 2) に自動 fall through。
+
+[features]
+default = ["vision-gpu"]
+# Visual GPU lane を build に含める。CI/最小ビルドでは --no-default-features で除外可能。
+vision-gpu = ["dep:ort", "dep:image", "dep:ndarray", "dep:tokenizers", "dep:tracing"]
+# Opt-in EPs (ADR-005 D2' Layer 2 cascade)
+vision-gpu-cuda     = ["vision-gpu", "ort/cuda"]
+vision-gpu-tensorrt = ["vision-gpu", "ort/tensorrt"]
+vision-gpu-rocm     = ["vision-gpu", "ort/rocm"]
+vision-gpu-migraphx = ["vision-gpu", "ort/migraphx"]
+vision-gpu-coreml   = ["vision-gpu", "ort/coreml"]
+vision-gpu-openvino = ["vision-gpu", "ort/openvino"]
+vision-gpu-webgpu   = ["vision-gpu", "ort/webgpu"]
+# vision-gpu-winml は ADR-006 移管後、Phase 4b-1 時点の stub (no-op) に戻す。
+# 実装は ADR-006 で独自 COM binding or windows-bindgen self-generated binding を決定。
+# 「WinML 利用可」判定は capability.detect_winml() の OS build 判定 (>=26100) のみ。
+vision-gpu-winml    = ["vision-gpu"]
+
+[target.'cfg(windows)'.dependencies]
+# `windows-core` is a sibling crate of `windows` (split out around 0.59).
+# The `#[implement]` macro in `windows::core::implement` expands to paths
+# under `::windows_core::*` (notably `IUnknownImpl`), so user code that
+# uses `#[implement]` needs `windows-core` declared as a direct dependency
+# even though `windows` already pulls it in transitively. ADR-007 P5c-1
+# is the first place we use `#[implement]` (UIA event handler).
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_UI_Accessibility",
+    "Win32_System_Com",
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    # internal #250: SHGetPropertyStoreForWindow (a frame window's AppUserModelID), its PROPVARIANT,
+    # and GetApplicationUserModelId (a process's).
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_Storage_Packaging_Appx",
+    # Desktop Duplication API (Phase 3)
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    # ADR-007 P4: DwmGetWindowAttribute (DWMWA_CLOAKED used by isWindowCloaked).
+    "Win32_Graphics_Dwm",
+    # Visual GPU Phase 4 capability detection (ADR-005)
+    "Win32_System_SystemInformation",
+    "Wdk_System_SystemServices",
+    # ADR-014 v2 R3 L3-4 W-0: NtQueryInformationProcess(ProcessCommandLineInformation)
+    # for getProcessCommandLineByPid (read an ssh child's argv to classify
+    # interactive-login vs tunnel/one-shot in the key-locker wrong-target fail-safe).
+    "Wdk_System_Threading",
+    # ADR-007 P1: hot-path window APIs (koffi → windows-rs).
+    # EnumWindows / GetWindowText / GetWindowRect / GetForegroundWindow /
+    # IsWindowVisible / IsIconic / IsZoomed / GetClassNameW /
+    # GetWindowThreadProcessId / GetWindowLongPtrW
+    "Win32_UI_WindowsAndMessaging",
+    # ADR-007 P2: GDI / monitor enum / DPI.
+    # GetDC / ReleaseDC / CreateCompatibleDC / CreateCompatibleBitmap /
+    # SelectObject / DeleteObject / DeleteDC / GetDIBits / BITMAPINFO /
+    # EnumDisplayMonitors / GetMonitorInfoW / MonitorFromWindow / MONITORINFO
+    "Win32_Graphics_Gdi",
+    # SetProcessDpiAwareness / GetDpiForMonitor / MDT_EFFECTIVE_DPI /
+    # PROCESS_DPI_AWARENESS
+    "Win32_UI_HiDpi",
+    # PrintWindow lives under Storage_Xps in windows-rs 0.62 (matches the
+    # underlying Win32 header grouping with the printing APIs).
+    "Win32_Storage_Xps",
+    # ADR-007 P3: process / thread / input.
+    # OpenProcess / GetProcessTimes / QueryFullProcessImageNameW /
+    # GetCurrentThreadId / AttachThreadInput / PROCESS_QUERY_LIMITED_INFORMATION
+    "Win32_System_Threading",
+    # CreateToolhelp32Snapshot / Process32FirstW / Process32NextW /
+    # PROCESSENTRY32W / TH32CS_SNAPPROCESS
+    "Win32_System_Diagnostics_ToolHelp",
+    # GetFocus / MapVirtualKeyW (KeyboardAndMouse re-exports these despite
+    # their "input" semantics — verified against windows-rs 0.62 docs).
+    "Win32_UI_Input_KeyboardAndMouse",
+    # ── ADR-013 Option E (foreground_flash) ──────────────────────────────
+    # Clipboard API: OpenClipboard / EmptyClipboard / SetClipboardData /
+    # GetClipboardData / EnumClipboardFormats / GetClipboardSequenceNumber /
+    # CloseClipboard
+    "Win32_System_DataExchange",
+    # HGLOBAL: GlobalAlloc / GlobalLock / GlobalUnlock / GlobalSize / GlobalFree
+    "Win32_System_Memory",
+    # GetModuleHandleW (used by RegisterClassExW for hidden owner window)
+    "Win32_System_LibraryLoader",
+    # ── ADR-013 Phase 1e (wt_dialog_scan) ────────────────────────────────
+    # VARIANT used by IUIAutomation::CreatePropertyCondition for class name
+    # property filter (Microsoft.UI.Xaml.Controls.ContentDialog). VARIANT
+    # struct is gated by both Win32_System_Com (already enabled above) and
+    # Win32_System_Ole.
+    "Win32_System_Variant",
+    "Win32_System_Ole",
+    # ── Issue #245 系統②: IME open-status query / control ──────────────────
+    # ImmGetDefaultIMEWnd lives under UI_Input_Ime; SendMessageW + the
+    # WM_IME_CONTROL message are already covered by WindowsAndMessaging.
+    "Win32_UI_Input_Ime",
+    # ── ADR-017: session-aware desktop_state (read-only observability) ───
+    # ProcessIdToSessionId / WTSGetActiveConsoleSessionId /
+    # WTSEnumerateSessionsW / WTSFreeMemory / WTS_CONNECTSTATE_CLASS /
+    # WTS_SESSION_INFOW (windows-rs groups them under RemoteDesktop).
+    "Win32_System_RemoteDesktop",
+    # ── ADR-035 Phase C-0: GetConsoleWindow ──────────────────────────────
+    # Reads the console window this server process is attached to, so the
+    # topology snapshot can say whether a named terminal window IS our own
+    # console (measurement input for OQ-P4).
+    "Win32_System_Console",
+    # ── ADR-027: Windows.Graphics.Capture (WGC) capture layer ────────────
+    # GPU 合成窓 / 遮蔽窓の実ピクセル捕捉。PrintWindow が黒を返す DWM 合成窓を
+    # DWM composition surface から直接撮る。WinRT 側 (GraphicsCaptureItem /
+    # Direct3D11CaptureFramePool::CreateFreeThreaded / GraphicsCaptureSession /
+    # Direct3D11CaptureFrame) + 相互運用 (IGraphicsCaptureItemInterop /
+    # CreateDirect3D11DeviceFromDXGIDevice / IDirect3DDxgiInterfaceAccess)。
+    # D3D11 / Dxgi / Direct3D は既存 feature (上記 Duplication 用) を再利用する。
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Mac port (M1, internal docs/mac-port-design.md): AX for reading and acting,
+# CGWindowList / CGEvent for windows and keystrokes, ScreenCaptureKit for
+# window capture. Same crate and napi addon as Windows, gated by target_os.
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-application-services = "0.3"
+objc2-core-graphics = "0.3"
+objc2-screen-capture-kit = "0.3"
+objc2-foundation = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+block2 = "0.6"
+
+[build-dependencies]
+napi-build = "2"
+
+[dev-dependencies]
+# D2-A-0 / OQ #15 (Codex v9 P2-17 retry-fail branch regression):
+# enable the `test-fixtures` feature on engine-perception so the
+# root crate's `production_pipeline_lifecycle_tests` can drive the
+# `Cmd::BlockForTest` stuck-worker fixture via
+# `FocusInputHandle::block_worker_for_test`. Cargo merges this
+# `[dev-dependencies]` entry with the production `[dependencies]`
+# entry above when building tests; production builds never enable
+# the feature, so the fixture is compiled out of release artefacts.
+engine-perception = { path = "crates/engine-perception", features = ["test-fixtures"] }
+
+[profile.release]
+lto = true
+opt-level = 3
+codegen-units = 1
+strip = "symbols"

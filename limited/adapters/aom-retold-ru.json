@@ -1,0 +1,10 @@
+{
+  "id": "aom-retold-ru",
+  "executables": ["AoMRT_s.exe"],
+  "language": "ru-RU",
+  "panels": [
+    {"id": "campaign-entry", "label": "КАМПАНИЯ"},
+    {"id": "replays-entry", "label": "ПОВТОРЫ"},
+    {"id": "load-entry", "label": "ЗАГРУЗИТЬ"}
+  ]
+}

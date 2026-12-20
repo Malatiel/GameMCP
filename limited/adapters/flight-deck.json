@@ -1,0 +1,10 @@
+{
+  "id": "flight-deck",
+  "executables": ["FlightDeck.exe"],
+  "language": "en-US",
+  "panels": [
+    {"id": "bridge", "label": "Bridge"},
+    {"id": "systems", "label": "Thrusters"},
+    {"id": "cargo", "label": "Cargo"}
+  ]
+}

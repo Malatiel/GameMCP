@@ -1,0 +1,110 @@
+# GameMCP
+
+Give an AI agent a way to read a Windows game window, remember its interface and react to changes. GameMCP is a local [Model Context Protocol](https://modelcontextprotocol.io/) server. It starts with game input disabled.
+
+**Windows x64** · **stdio** · **0.1.0-alpha.1** · **MIT source** · **No local model required**
+
+[![GameMCP controlling Space Marines in a Dawn of War IV single-player skirmish. Open the 62-second MP4.](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.jpg)](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4)
+
+[Download the demo · 62 s · 1080p · 65 MB](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4) · [Setup](#try-it) · [Tool examples](GUIDE.md) · [Measurements](BENCHMARKS.md) · [Security](SECURITY.md)
+
+## How it works
+
+The agent can start with one scaled preview, identify the relevant regions and ask for small updates. For example, it can monitor a resource counter and a health bar together. A local watch returns when a rule matches or time runs out. The model decides what to do next.
+
+- **Read** text, numbers and coloured bars with Windows OCR and pixel checks. Get a crop for review when recognition is uncertain.
+- **Remember** labels, icons and verified menu transitions per game. Separate layouts by profile and invalidate old observations after an update.
+- **Watch** several regions in a single capture. A bounded watch can run for up to 30 seconds without an LLM call on each frame.
+- **Interact** only when enabled. The agent can request foreground mouse or keyboard input. The director can check a target before a click and look for the expected result afterwards.
+
+GameMCP does not include an LLM, a game strategy or a universal HUD map. The client supplies the model. The first visit to an unfamiliar interface needs guidance from the agent. Animated backgrounds, occlusion and changing layouts can require another look.
+
+## What the demo shows
+
+In a *Dawn of War IV* skirmish against a bot, the agent builds a barracks, orders reinforcements, pulls back a damaged squad and contests an enemy power node. The footage is edited and time-compressed. The graphs compare two separate openings on the same map.
+
+| Video time | What to look for |
+|---|---|
+| 00:03 | Click attempts across the first 5 minutes 17 seconds of each run |
+| 00:09 | Resources available while waiting to queue another squad |
+| 00:16 | One observed response to a new squad becoming ready |
+| 00:32 | Five sequential orders in one model response, replayed from the second run |
+| 00:41 | Model responses and token counts with and without cached input |
+
+**Run A** supplies the gameplay footage. **Run B** adds `game_director`. In the matched interval, model responses went from 54 to 52. Uncached input plus output fell 14.5%, while total tokens including cached input rose 15.0%. The agent missed unit research and did not win the second match. These two runs cannot establish a general speedup or a billing advantage. [See the method and limitations](BENCHMARKS.md#dawn-of-war-iv).
+
+## Try it
+
+Use a short, writable folder on **Windows x64**. You need PowerShell 7 x64, Visual Studio Build Tools with MSVC for x64, a Windows SDK, `tar.exe`, `curl.exe` and Windows OCR support for the language you use. The full tests use both English and Russian.
+
+```powershell
+git clone https://github.com/Malatiel/GameMCP.git
+Set-Location GameMCP
+pwsh -NoProfile -File .\limited\install.ps1 -CheckOnly
+pwsh -NoProfile -File .\limited\install.ps1
+```
+
+You can also extract the [source release](https://github.com/Malatiel/GameMCP/releases/tag/v0.1.0-alpha.1) and run the two PowerShell commands from its root. The prerequisite check covers build tools. Check your Windows OCR languages separately.
+
+The installer fetches pinned Node.js and Rust tools, resolves locked dependencies and builds locally. It does not configure your MCP client. The first build needs internet access unless you provide a [trusted offline cache](GUIDE.md#install-and-connect). No API key is needed for the build or the synthetic tests.
+
+```powershell
+pwsh -NoProfile -File .\Test-GameMCP.ps1 -Compare
+```
+
+### Connect a client
+
+Replace `C:/GameMCP` with the full path to the checkout and `ExampleGame.exe` with a permitted game's executable filename. Use one connection per executable. Keep the game visible and in the foreground for capture.
+
+For Codex, add this entry to your MCP configuration.
+
+```toml
+[mcp_servers.gamemcp]
+command = "pwsh.exe"
+args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", "C:/GameMCP/Start-GameMCP.ps1", "-GameExe", "ExampleGame.exe"]
+```
+
+<details>
+<summary>JSON configuration for other MCP clients</summary>
+
+```json
+{
+  "mcpServers": {
+    "gamemcp": {
+      "command": "pwsh.exe",
+      "args": ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", "C:/GameMCP/Start-GameMCP.ps1", "-GameExe", "ExampleGame.exe"]
+    }
+  }
+}
+```
+
+</details>
+
+Reconnect the client. A useful first request is *Check which game window you can see, read the current menu and flag uncertain labels. Do not send input.*
+
+Check `game_window` with `{}` and `game_fast` with `{"mode":"status"}`. Confirm that `input` is `false`. If a matching game pack uses Russian and your game is in English, append `"-Adapter", "generic"` to the launch arguments. This applies to the included *Dawn of War IV* and *Age of Mythology: Retold* packs.
+
+### Tools
+
+| Tool | Purpose |
+|---|---|
+| `game_window` | Check the selected executable and matching window |
+| `game_view`, `game_read` | Request a scaled preview, precise crop or OCR results |
+| `game_fast` | Find labels, learn icons, track fields and recall a screen |
+| [`game_director`](GUIDE.md#observe-several-regions) | Observe multiple regions, report alerts and optionally run guarded steps |
+| `game_flow` | Plan a path through previously confirmed screen transitions |
+| `game_input` | Send foreground input when explicitly enabled |
+
+See the [guide](GUIDE.md) for request examples, [game packs](limited/adapters/) and limitations of the experimental game-specific tools.
+
+## Before enabling input
+
+The launcher restricts capture to a named foreground game. Add `-NoMemory` to disable persistent game profiles. Read-only mode still allows the client to receive visible text and images. A cloud client can forward those to a remote model.
+
+Use `-AllowInput` only with a trusted client in an environment where you have permission to send input. Stay present. A visual check can misread a target, and a delivered click cannot be undone. Check the rules of the game or service before use. [Read the security notes](SECURITY.md).
+
+## Project
+
+The server and its tests live in [limited/](limited/). GameMCP builds on [Harusame64/desktop-touch-mcp](https://github.com/Harusame64/desktop-touch-mcp). The repository includes upstream source and build metadata for the Windows native module. The GameMCP launcher uses a separate, restricted tool registry.
+
+[Contributing](CONTRIBUTING.md) · [Release notes](CHANGELOG.md) · [Attribution and media](NOTICE.md) · [MIT license](LICENSE)

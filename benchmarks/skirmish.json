@@ -1,0 +1,77 @@
+{
+  "unit": "One single-player opening per configuration. Primary Codex conversation only. No monetary cost estimate.",
+  "runs": [
+    {
+      "id": "A",
+      "duration_ms": 317192,
+      "responses": 54,
+      "input": 8828219,
+      "cached_input": 8773730,
+      "output": 2746,
+      "uncached_plus_output": 57235,
+      "total_tokens": 8830965,
+      "click_attempts": 62,
+      "scrolls": 4,
+      "hovers": 0,
+      "director_verified": 0
+    },
+    {
+      "id": "B",
+      "duration_ms": 317192,
+      "responses": 52,
+      "input": 10149958,
+      "cached_input": 10104383,
+      "output": 3366,
+      "uncached_plus_output": 48941,
+      "total_tokens": 10153324,
+      "click_attempts": 111,
+      "scrolls": 0,
+      "hovers": 62,
+      "director_verified": 30
+    },
+    {
+      "id": "B_full_includes_matched_window",
+      "duration_ms": 419425,
+      "responses": 67,
+      "input": 13523525,
+      "cached_input": 13465731,
+      "output": 4583,
+      "uncached_plus_output": 62377,
+      "total_tokens": 13528108,
+      "click_attempts": 146,
+      "scrolls": 0,
+      "hovers": 86,
+      "director_verified": 38
+    }
+  ],
+  "events_since_start_ms": {
+    "A": {
+      "third_ready_seen": 139015,
+      "first_rmb_attempt": 146547,
+      "fourth_queue_seen": 250985
+    },
+    "B": {
+      "third_ready_seen": 130126,
+      "ready_alert": 130204,
+      "first_rmb_attempt": 130620,
+      "fourth_last_below_cost": 172536,
+      "fourth_first_observed_affordable": 175027,
+      "fourth_queue_seen": 175434,
+      "five_squad_selection_start": 277298,
+      "fifth_rmb_attempt": 279773,
+      "barracks_upgrade_attempt": 350169,
+      "first_invictor_attempt": 370248,
+      "supply_upgrade_attempt": 390345,
+      "second_invictor_attempt": 416141
+    }
+  },
+  "director_full_pairs": {
+    "count": 34,
+    "select_start_to_rmb_attempt_median_ms": 377,
+    "minimum_ms": 336,
+    "maximum_ms": 522,
+    "clock": "selection start to right-click attempt"
+  },
+  "outcome": "Run B ended before victory. No unit research observed.",
+  "footage": "A"
+}

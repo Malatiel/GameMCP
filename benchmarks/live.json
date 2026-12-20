@@ -1,0 +1,77 @@
+{
+  "scope": "Single exploratory read-only pair. No raw image, profile, session identifiers or log files included.",
+  "game": "Age of Mythology Retold",
+  "window": [
+    3440,
+    1440
+  ],
+  "task": "read the three vertical buttons below multiplayer in order",
+  "manuallyMatched": true,
+  "gameMcp": {
+    "durationMs": 3981,
+    "llmCalls": 1,
+    "input": 159978,
+    "cached": 159540,
+    "uncached": 438,
+    "output": 65,
+    "total": 160043,
+    "net": 503,
+    "hostCpuPct": 23.61,
+    "tool": "game_read",
+    "region": [
+      918,
+      910,
+      310,
+      315
+    ],
+    "rpcMs": 267.78,
+    "clientWallMs": 430
+  },
+  "computerUse": {
+    "durationMs": 4843,
+    "llmCalls": 1,
+    "input": 165906,
+    "cached": 159975,
+    "uncached": 5931,
+    "output": 66,
+    "total": 165972,
+    "net": 5997,
+    "hostCpuPct": 21.64,
+    "tool": "get_window_state",
+    "fullWindow": true,
+    "captureMs": 616
+  },
+  "menuReadings": [
+    {
+      "game": "Age of Mythology Retold",
+      "task": "campaign label",
+      "rpcMs": [
+        291,
+        104,
+        107,
+        95
+      ],
+      "cacheHits": 0
+    },
+    {
+      "game": "Ninja Gaiden 4",
+      "task": "version after colour contrast retry",
+      "rpcMs": [
+        293,
+        109
+      ],
+      "cacheHits": 0
+    },
+    {
+      "game": "Dawn of War IV",
+      "task": "first three menu labels",
+      "rpcMs": [
+        238,
+        82,
+        76,
+        79
+      ],
+      "cacheHits": 0
+    }
+  ]
+}

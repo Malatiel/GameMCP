@@ -1,0 +1,196 @@
+{
+  "scope": "Local component replay. No capture, model, input, MCP transport or persistent profile.",
+  "source": "generated English game panels",
+  "runs": 5,
+  "scenes": 3,
+  "languages": [
+    "en-US"
+  ],
+  "node": "v24.24.0",
+  "method": "One timed Windows OCR sample per pair. Its cost is added only where used. Costs include any extra OCR. Arm order alternates. CPU is process time. Serialization excluded. CPU samples can be coarse on Windows.",
+  "payload": "UTF-8 JSON plus binary preview bytes, before base64 or framing. Upstream text and clustered items use the game_read shape. PNG is an image-only size reference.",
+  "check": "Warmup trial 0 excluded from timing. An ambiguous query requires duplicate upstream lines or a flagged GameMCP preview. Missing text fails.",
+  "valid": true,
+  "errors": [],
+  "warmupSamples": 12,
+  "all": {
+    "samples": 60,
+    "pngBytes": 1413125,
+    "upstream": {
+      "correct": 60,
+      "ocrCalls": 60,
+      "payloadBytes": 19745,
+      "imageBytes": 0,
+      "totalMs": 566.454,
+      "medianMs": 8.661,
+      "cpuMs": 578
+    },
+    "gameMcp": {
+      "correct": 60,
+      "ocrCalls": 45,
+      "payloadBytes": 364680,
+      "imageBytes": 354885,
+      "totalMs": 416.08,
+      "medianMs": 8.539,
+      "cpuMs": 420
+    }
+  },
+  "byKind": {
+    "first": {
+      "samples": 15,
+      "pngBytes": 352175,
+      "upstream": {
+        "correct": 15,
+        "ocrCalls": 15,
+        "payloadBytes": 4935,
+        "imageBytes": 0,
+        "totalMs": 152.528,
+        "medianMs": 8.714,
+        "cpuMs": 159
+      },
+      "gameMcp": {
+        "correct": 15,
+        "ocrCalls": 15,
+        "payloadBytes": 2280,
+        "imageBytes": 0,
+        "totalMs": 152.778,
+        "medianMs": 8.76,
+        "cpuMs": 159
+      }
+    },
+    "repeat": {
+      "samples": 15,
+      "pngBytes": 352175,
+      "upstream": {
+        "correct": 15,
+        "ocrCalls": 15,
+        "payloadBytes": 4935,
+        "imageBytes": 0,
+        "totalMs": 153.201,
+        "medianMs": 8.783,
+        "cpuMs": 158
+      },
+      "gameMcp": {
+        "correct": 15,
+        "ocrCalls": 0,
+        "payloadBytes": 2310,
+        "imageBytes": 0,
+        "totalMs": 1.591,
+        "medianMs": 0.104,
+        "cpuMs": 0
+      }
+    },
+    "changed": {
+      "samples": 15,
+      "pngBytes": 353890,
+      "upstream": {
+        "correct": 15,
+        "ocrCalls": 15,
+        "payloadBytes": 4940,
+        "imageBytes": 0,
+        "totalMs": 130.98,
+        "medianMs": 8.569,
+        "cpuMs": 122
+      },
+      "gameMcp": {
+        "correct": 15,
+        "ocrCalls": 15,
+        "payloadBytes": 2280,
+        "imageBytes": 0,
+        "totalMs": 131.368,
+        "medianMs": 8.587,
+        "cpuMs": 122
+      }
+    },
+    "duplicate": {
+      "samples": 15,
+      "pngBytes": 354885,
+      "upstream": {
+        "correct": 15,
+        "ocrCalls": 15,
+        "payloadBytes": 4935,
+        "imageBytes": 0,
+        "totalMs": 129.744,
+        "medianMs": 8.627,
+        "cpuMs": 139
+      },
+      "gameMcp": {
+        "correct": 15,
+        "ocrCalls": 15,
+        "payloadBytes": 357810,
+        "imageBytes": 354885,
+        "totalMs": 130.343,
+        "medianMs": 8.634,
+        "cpuMs": 139
+      }
+    }
+  },
+  "byScene": [
+    {
+      "samples": 20,
+      "pngBytes": 454855,
+      "upstream": {
+        "correct": 20,
+        "ocrCalls": 20,
+        "payloadBytes": 6645,
+        "imageBytes": 0,
+        "totalMs": 171.828,
+        "medianMs": 8.615,
+        "cpuMs": 171
+      },
+      "gameMcp": {
+        "correct": 20,
+        "ocrCalls": 15,
+        "payloadBytes": 115520,
+        "imageBytes": 112270,
+        "totalMs": 130.315,
+        "medianMs": 8.511,
+        "cpuMs": 139
+      }
+    },
+    {
+      "samples": 20,
+      "pngBytes": 473665,
+      "upstream": {
+        "correct": 20,
+        "ocrCalls": 20,
+        "payloadBytes": 6460,
+        "imageBytes": 0,
+        "totalMs": 167.106,
+        "medianMs": 8.494,
+        "cpuMs": 172
+      },
+      "gameMcp": {
+        "correct": 20,
+        "ocrCalls": 15,
+        "payloadBytes": 124100,
+        "imageBytes": 120835,
+        "totalMs": 125.442,
+        "medianMs": 8.177,
+        "cpuMs": 124
+      }
+    },
+    {
+      "samples": 20,
+      "pngBytes": 484605,
+      "upstream": {
+        "correct": 20,
+        "ocrCalls": 20,
+        "payloadBytes": 6640,
+        "imageBytes": 0,
+        "totalMs": 227.519,
+        "medianMs": 11.779,
+        "cpuMs": 235
+      },
+      "gameMcp": {
+        "correct": 20,
+        "ocrCalls": 15,
+        "payloadBytes": 125060,
+        "imageBytes": 121780,
+        "totalMs": 160.322,
+        "medianMs": 9.167,
+        "cpuMs": 157
+      }
+    }
+  ]
+}
