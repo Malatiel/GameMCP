@@ -164,5 +164,13 @@ export function openProfiles(executable,{directory=join(import.meta.dirname,"pro
     return update(dir,game,expected,{next});
   }
   const maintenance=options=>maintain(dir,game,options);
-  return Object.freeze({game,read,commit,maintenance});
+  // Used by the offline maintenance command only. Recheck under the same
+  // per-profile writer lock and generation guard as regular eviction.
+  function forget(revision){
+    if(!revision||!directoryOK(dir))return failed("Expected an existing profile");
+    const evict=stat(path);
+    if(!regular(evict))return failed("Profile changed before removal");
+    return update(dir,game,revision,{evict});
+  }
+  return Object.freeze({game,read,commit,maintenance,forget});
 }

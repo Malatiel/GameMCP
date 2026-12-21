@@ -17,22 +17,24 @@ import {text} from "node:stream/consumers";
 
 const {values}=parseArgs({options:{
   status:{type:"boolean"},since:{type:"string"},images:{type:"boolean"},compact:{type:"boolean"},
-  profile:{type:"boolean"},usage:{type:"boolean"},tool:{type:"string"},repeat:{type:"string"}
+  skills:{type:"boolean"},profile:{type:"boolean"},usage:{type:"boolean"},tool:{type:"string"},repeat:{type:"string"}
 }});
 const tool=values.tool??"game_flow";
-if(!["game_flow","game_director","game_window","game_fast","game_view","game_read","game_rank","game_activate","game_shortcut"].includes(tool))
+if(!["game_flow","game_skills","game_memory","game_inventory","game_director","game_window","game_fast","game_view","game_read","game_rank","game_activate","game_shortcut"].includes(tool))
   throw Error("Unsupported one-shot tool");
+if(["game_skills","game_memory","game_inventory"].includes(tool)&&!values.skills)throw Error("Supply --skills to enable SQLite memory");
 const repeat=Number(values.repeat??1);
 if(!Number.isInteger(repeat)||repeat<1||repeat>5||(repeat>1&&tool!=="game_fast"))throw Error("Only observations may repeat");
 const args=values.status?null:JSON.parse(await text(process.stdin));
 if(tool==="game_director"&&["start","poll","stop"].includes(args?.mode))
   throw Error("Use watch, or use a persistent MCP connection for start/poll/stop");
+if(tool==="game_inventory"&&args.mode!=="inspect")throw Error("Use task-client.mjs for a persistent inventory session");
 if(repeat>1&&!["auto","character","layout","hud","scan"].includes(args.mode))throw Error("Not a repeatable observation");
 // Selection belongs to the trusted launcher. A request can never name an exe.
 // An unconfigured client can inspect the tool list but can never capture or act.
 const env={GAME_EXE:process.env.GAME_EXE??"",
   GAME_INPUT:process.env.GAME_INPUT==="1"?"1":"0",
-  GAME_FAST:"1",GAME_MEMORY:"1",NODE_OPTIONS:"",NODE_PATH:""};
+  GAME_FAST:"1",GAME_MEMORY:"1",GAME_SKILLS:values.skills?"1":"0",NODE_OPTIONS:"",NODE_PATH:""};
 for(const name of ["GAME_PATCH","GAME_PROFILE","GAME_ADAPTER"])if(process.env[name])env[name]=process.env[name];
 const start=Date.now();
 const transport=new StdioClientTransport({
@@ -45,7 +47,7 @@ const client=new Client({name:"local-game-flow",version:"1"});
 const profiler=values.profile?profileTransport(transport):null;
 const call=async(name,args)=>{
   const reply=await client.callTool({name,arguments:args},undefined,{timeout:args?.mode==="batch"?115000:65000});
-  if((name==="game_fast"||name==="game_view")&&!reply.isError){
+  if((name==="game_fast"||name==="game_view"||name==="game_inventory")&&!reply.isError){
     const [part,...parts]=reply.content;
     const report=JSON.parse(part.text);
     if(parts.length){
@@ -88,7 +90,7 @@ if(values.usage||values.since)try{
   report.usage=await currentUsage({start:values.since});
   report.usage.scope=values.since?"thread-since":"thread-current-turn";
 }catch{report.usage={state:"unavailable"}}
-try{console.log(tool==="game_fast"||tool==="game_view"?JSON.stringify(report):await encodeReport(report,values.compact))}
+try{console.log(["game_fast","game_view","game_inventory"].includes(tool)?JSON.stringify(report):await encodeReport(report,values.compact))}
 catch(error){
   console.log(JSON.stringify({state:"error",reason:String(error.message).slice(0,160)}));
   process.exitCode=1;

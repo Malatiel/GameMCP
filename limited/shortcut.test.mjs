@@ -48,7 +48,7 @@ async function fixture(){
 }
 
 run("only two verified transfers enable reuse and each request taps once",async()=>{
-  for(const gesture of ["ctrl-left","shift-left"]){
+  for(const gesture of ["ctrl-left","shift-left","shift-right","ctrl-right","mouse-left","mouse-right"]){
     const {move,read,events}=await fixture();
     assert.deepEqual(await read(),unknown);
     await assert.rejects(move(),/gesture/i);
@@ -67,6 +67,7 @@ run("a stale source, empty cell, wrong tab, control scheme or panel cannot trigg
   const {move,read,events,before,otherTab}=await fixture();
   const {source,empty,heads}=before;
   const explicit={gesture:"ctrl-left"};
+  await assert.rejects(move({gesture:"win-left"}),/gesture/i);
   await assert.rejects(move({...explicit,scheme:"gamepad"}),/scheme/i);
   await assert.rejects(move(explicit,{before:{heads:[source,heads[1]]}}),/panel/i);
   await assert.rejects(move(explicit,{},{labels:async()=>["Stash","Sell"]}),/panel/i);

@@ -6,6 +6,10 @@ const ensure=(test,why)=>{if(!test)throw Error(why)};
 const marketForm=rect(9,148,850,985);
 const blocking=/купить|выкупить|продать|удалить|подтвердить|обменять|уничтожить|принять|buy|sell|destroy|delete|accept|confirm|purchase/i;
 
+// The native backend supports one pointer button with an optional modifier.
+// The game and layout determine which combination actually means transfer.
+export const transferGestures=Object.freeze(["ctrl","shift","mouse"].flatMap(modifier=>
+  ["left","right"].map(button=>modifier+"-"+button)));
 // Only a directly requested, visually verified move can teach a shortcut.
 // The caller supplies the scheme and first candidate from the game's UI.
 export async function runShortcut(arg,io){
@@ -16,7 +20,7 @@ export async function runShortcut(arg,io){
   ensure(arg.mode==="transfer"&&/^keyboard-mouse(?:\.|$)/.test(arg.scheme),"Mouse input scheme required");
   ensure(["unknown","observed","confirmed"].includes(known.state),"Shortcut memory unavailable");
   const gesture=arg.gesture??(known.state==="confirmed"?known.gesture:undefined);
-  ensure(["ctrl-left","shift-left"].includes(gesture),"Explicit supported gesture required until confirmed");
+  ensure(transferGestures.includes(gesture),"Explicit supported gesture required until confirmed");
   const before=await io.frame();
   ensure(io.hash(before.source)===io.sourceHash,"Cell changed since game_view");
   ensure(io.hash(before.tab)===arg.tabHash,"Selected tab changed");
@@ -312,6 +316,14 @@ async function market({mode,build,filter="visible",filters,currency="ex",pages=1
     ...(detail?{top,items:items.map(({lines,...a})=>a)}:{})};
 }
 
+// Persist only a fixed category. Error details may contain private UI data.
+function failureReason(message){
+  if(/focus|foreground|target changed/i.test(message))return "focus";
+  if(/timeout|timed out|screen change not observed/i.test(message))return "timeout";
+  if(/ambiguous|destination|label/i.test(message))return "mismatch";
+  return "stopped";
+}
+
 export async function runFlow(args,invoke,reviewOptions={}) {
   const started=Date.now(),start=performance.now();
   const metrics={started,calls:{},inputs:0,polls:0,cacheHits:0,cacheChecks:0,completed:0};
@@ -343,15 +355,16 @@ export async function runFlow(args,invoke,reviewOptions={}) {
       ensure(r.width===3440&&r.height===1440,"Window resized");
       await input({action,x,y,...extra});
     }};
-  let result;
+  let result,route;
   try {
     ensure(["navigate","plan","path","market","batch"].includes(args.mode),"Unknown flow");
     ensure(args.mode==="batch"?!args.filter&&!args.steps:!args.filters,"Conflicting workflow fields");
-    const route=planRoute(args,reviewOptions);
+    route=planRoute(args,reviewOptions);
     result=route.inspection??await (args.mode==="navigate"?navigate(route.args,io):market(route.args,io));
-    if(result.state==="complete"&&route.success)result.route=route.success();
+    if(result.state==="complete"&&route.success)result.route=route.success(Math.round(performance.now()-start));
   }catch(error){
     result={state:"stopped",phase,reason:String(error.message).slice(0,160)};
+    route?.failure?.(Math.round(performance.now()-start),failureReason(result.reason));
   }
   metrics.ms=Math.round(performance.now()-start);
   metrics.localMs=Object.fromEntries(Object.entries(costs).map(([k,n])=>[k,Math.round(n)]));

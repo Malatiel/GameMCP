@@ -192,6 +192,28 @@ pub fn win32_limited_field(hwnd: BigInt, pid: f64, action: String, x: f64, y: f6
 }
 
 fn tap_events(key: &str) -> Option<(VIRTUAL_KEY, Vec<INPUT>)> {
+    // A transfer can select one modifier and one mouse button. Keep the
+    // button's virtual key so every combination takes the pointer checks.
+    if let Some((prefix, button)) = key.split_once('-') {
+        let modifier = match prefix {
+            "mouse" => None,
+            "ctrl" => Some(VK_CONTROL),
+            "shift" => Some(VK_SHIFT),
+            _ => return None,
+        };
+        let (vk, [down, up]) = match button {
+            "left" => (VK_LBUTTON, mouse_pair(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)),
+            "right" => (VK_RBUTTON, mouse_pair(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)),
+            _ => return None,
+        };
+        return Some((vk, match modifier {
+            Some(m) => {
+                let [press, release] = keyboard_pair(m);
+                vec![press, down, up, release]
+            }
+            None => vec![down, up],
+        }));
+    }
     let vk = match key {
         "i" => VK_I,
         "m" => VK_M,
@@ -202,42 +224,35 @@ fn tap_events(key: &str) -> Option<(VIRTUAL_KEY, Vec<INPUT>)> {
         "down" => VK_DOWN,
         "left" => VK_LEFT,
         "right" => VK_RIGHT,
-        "mouse-left" | "ctrl-left" | "shift-left" => VK_LBUTTON,
-        "mouse-right" => VK_RBUTTON,
         _ => return None,
     };
-    let [down, up] = match vk {
-        VK_LBUTTON => mouse_pair(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-        VK_RBUTTON => mouse_pair(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-        _ => keyboard_pair(vk),
-    };
-    let modifier = match key {
-        "ctrl-left" => VK_CONTROL,
-        "shift-left" => VK_SHIFT,
-        _ => return Some((vk, vec![down, up])),
-    };
-    let [press, release] = keyboard_pair(modifier);
-    Some((vk, vec![press, down, up, release]))
+    Some((vk, keyboard_pair(vk).to_vec()))
 }
 
 #[test]
 fn limited_mouse_chords() {
-    for (key, modifier) in [("ctrl-left", VK_CONTROL), ("shift-left", VK_SHIFT)] {
-        let (vk, events) = tap_events(key).unwrap();
-        assert_eq!(vk, VK_LBUTTON);
-        assert_eq!(events.iter().map(|e| e.r#type).collect::<Vec<_>>(),
-            [INPUT_KEYBOARD, INPUT_MOUSE, INPUT_MOUSE, INPUT_KEYBOARD]);
-        // The active union member for each event is checked above.
-        unsafe {
-            assert_eq!(events[0].Anonymous.ki.wVk, modifier);
-            assert_eq!(events[0].Anonymous.ki.dwFlags, KEYBD_EVENT_FLAGS::default());
-            assert_eq!(events[1].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTDOWN);
-            assert_eq!(events[2].Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTUP);
-            assert_eq!(events[3].Anonymous.ki.wVk, modifier);
-            assert_eq!(events[3].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+    for (button, expected_vk, down, up) in [
+        ("left", VK_LBUTTON, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        ("right", VK_RBUTTON, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+    ] {
+        for (prefix, modifier) in [("ctrl", VK_CONTROL), ("shift", VK_SHIFT)] {
+            let (vk, events) = tap_events(&format!("{prefix}-{button}")).unwrap();
+            assert_eq!(vk, expected_vk);
+            assert_eq!(events.iter().map(|e| e.r#type).collect::<Vec<_>>(),
+                [INPUT_KEYBOARD, INPUT_MOUSE, INPUT_MOUSE, INPUT_KEYBOARD]);
+            // The active union member for each event is checked above.
+            unsafe {
+                assert_eq!(events[0].Anonymous.ki.wVk, modifier);
+                assert_eq!(events[0].Anonymous.ki.dwFlags, KEYBD_EVENT_FLAGS::default());
+                assert_eq!(events[1].Anonymous.mi.dwFlags, down);
+                assert_eq!(events[2].Anonymous.mi.dwFlags, up);
+                assert_eq!(events[3].Anonymous.ki.wVk, modifier);
+                assert_eq!(events[3].Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+            }
         }
     }
-    for key in ["ctrl", "alt-left", "shift-right", "ctrl-right", "ctrl-shift-left", "ctrl-i"] {
+    for key in ["ctrl", "alt-left", "win-right", "ctrl-shift-left", "ctrl-i", "mouse-middle",
+        "shift-up", "ctrl-right-left", "ctrl-mouse-left", "ctrl-", "-right", "SHIFT-right"] {
         assert!(tap_events(key).is_none());
     }
     for key in ["mouse-left", "mouse-right", "i", "m", "c", "escape", "space", "up", "down", "left", "right"] {

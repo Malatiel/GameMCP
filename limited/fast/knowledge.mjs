@@ -16,7 +16,7 @@ const anchor=a=>str(a?.name,48)&&rect(a.box)&&validPrint(a.visual)&&(!a.readout|
 const timestamp=t=>Number.isSafeInteger(t)&&t>=0;
 const actionName=v=>typeof v==="string"&&/^[a-z][a-z._-]{0,39}$/.test(v);
 const maxBindings=64;
-const mouse=["ctrl-left","shift-left","mouse-left","mouse-right"];
+const mouse=["ctrl","shift","mouse"].flatMap(m=>["left","right"].map(b=>m+"-"+b));
 const pad=["pad-a","pad-b","pad-x","pad-y"];
 const slug=v=>typeof v==="string"&&/^[a-z][a-z0-9._-]{0,39}$/.test(v);
 const validBinding=b=>token(b?.id)&&timestamp(b.at)&&Number.isInteger(b.count)&&b.count>0&&b.count<=255&&

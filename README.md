@@ -93,9 +93,16 @@ Check `game_window` with `{}` and `game_fast` with `{"mode":"status"}`. Confirm 
 | `game_fast` | Find labels, learn icons, track fields and recall a screen |
 | [`game_director`](GUIDE.md#observe-several-regions) | Observe multiple regions, report alerts and optionally run guarded steps |
 | `game_flow` | Plan a path through previously confirmed screen transitions |
+| [`game_skills`](GUIDE.md#optional-sqlite-memory) | With `-SkillMemory`, suggest observation templates and recall verified routes for this game |
+| [`game_memory`](GUIDE.md#character-and-world-memory) | With `-SkillMemory`, recall a character or scenario, inspect changes and find observations that need another look |
+| [`game_inventory`](GUIDE.md#inventory-plans) | With `-SkillMemory`, inspect a grid, recall item categories and plan transfers. Tab selection and execution also require input permission |
 | `game_input` | Send foreground input when explicitly enabled |
 
 See the [guide](GUIDE.md) for request examples, [game packs](limited/adapters/) and limitations of the experimental game-specific tools.
+
+The [task client](GUIDE.md#measure-a-task) keeps a single MCP connection open, records local timings and compares completed runs. It can optionally measure logged model responses in the current Codex thread.
+
+The optional `-SkillMemory` flag stores navigation routes, outcomes and observations locally using the bundled Node SQLite module. Reading a learned character panel updates its numbers. Agents can record equipment, goals and decisions, then request only the changes. Old observations carry a reason for review. The flag leaves input off and requires no database server, download or local model. The default launcher continues to use JSON profiles. [Try SQLite memory](GUIDE.md#optional-sqlite-memory).
 
 ## Before enabling input
 

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {runFlow} from "./flow.mjs";
-import {planRoute} from "./routes.mjs";
+import {planRoute,routeNamespace,validSkillRoute} from "./routes.mjs";
 
 const route={name:"open.items",scheme:"keyboard-mouse.wasd"};
 const region={x:11,y:21,width:105,height:205};
@@ -40,6 +40,114 @@ async function teach(io,name,from,to,actions,scope=chart){
   assert.deepEqual(view.clicks,steps.map(s=>s.label));
   return {name,proof:result.route.proof,actions};
 }
+
+// Inject stored measurements at the same boundary as the JSON fixture.
+// The storage suite covers persistence and counter updates independently.
+function skillFixture(){
+  const {io,read}=fixture(),saved=new Map(),failures=[];
+  io.skills={
+    routes:scope=>[...saved.values()].filter(r=>r.meta.scope===scope).map(r=>({...r.row,stats:r.stats})),
+    save(row,meta){
+      saved.set(row.edge?.name??row.id,{row,meta,stats:{attempts:1,successes:1,totalMs:meta.ms,consecutiveFailures:0}});
+      return {ok:true};
+    },
+    failure(data){failures.push(data);return {ok:true}}
+  };
+  return {io,read,saved,failures};
+}
+
+test("skill graph ranks observed reliability and latency while ignoring the first timing",async()=>{
+  const {io,read,saved}=skillFixture(),q=query("home","items");
+  const lookup=(extra={})=>planRoute(q,{...io,...extra}).inspection;
+  const direct=await teach(io,"direct","home","items",["inspect"],{...chart,skill:"inspect_equipment"});
+  const via=await teach(io,"open.menu","home","menu",["menu"]);
+  const end=await teach(io,"select.gear","menu","items",["gear"]);
+  const r=saved.get(direct.name);
+  assert.equal(read(),undefined);
+  assert.equal(r.meta.expected,null);
+  assert.equal(r.meta.skill,"inspect_equipment");
+  assert.equal(r.meta.scope,routeNamespace({...io,...chart,game:io.profiles.game,language:"en-US"}));
+  assert.doesNotMatch(JSON.stringify(r),/Entry 0|Destination 0|Context 0/);
+  assert.equal(lookup({patch:"other"}).state,"unknown");
+  assert.equal(lookup({width:1840,height:1440}).path[0].proof,direct.proof);
+  r.stats.totalMs=12000;
+  assert.equal(lookup().score,1000);
+  assert.equal(lookup().path[0].name,direct.name);
+  Object.assign(r.stats,{attempts:2,successes:2});
+  const slow=lookup();
+  assert.deepEqual(slow.path.map(x=>x.proof),[via.proof,end.proof]);
+  assert.equal(slow.cost,2);
+  Object.assign(r.stats,{totalMs:200});
+  assert.equal(lookup().path[0].stats.avgMs,100);
+  assert.equal(lookup().score,1050);
+  Object.assign(r.stats,{successes:1,consecutiveFailures:1,lastFailure:"timeout"});
+  assert.equal(lookup().cost,2);
+  const batch={filters:["rings"],mode:"batch",route};
+  assert.equal(planRoute(batch,io).success().state,"learned");
+  assert.equal(read().routes[0].type,"batch");
+  assert.equal(saved.size,3);
+});
+
+test("only pinned replays record a bounded failure category, quarantine requires new explicit steps",async()=>{
+  const {io,saved,failures}=skillFixture();
+  const {name,proof}=await teach(io,"open.gear","home","items",["gear"]);
+  const retry={mode:"navigate",language:"en-US",route:{...chart,name,proof}};
+  const lookup=()=>planRoute({mode:"plan",language:"en-US",route:{...chart,name}},io).inspection;
+  assert.equal(lookup().stats.attempts,1);
+  const stale={...retry,route:{...retry.route,proof:"f".repeat(24)}};
+  const noTools=()=>assert.fail("Unexpected game tool");
+  assert.match((await runFlow(stale,noTools,io)).reason,/fresh plan/);
+  assert.equal(failures.length,0);
+  const focused=game([[],["Entry 0","Context 0"],["Destination 0"]]);
+  const interrupted=await runFlow(retry,focused.invoke,{...io,check(){throw Error("Focus changed: private text")}});
+  assert.equal(interrupted.state,"stopped");
+  assert.equal((await runFlow(retry,game([[],["Other"]]).invoke,io)).state,"stopped");
+  assert.equal((await runFlow(retry,async()=>{throw Error("Timed out")},io)).state,"stopped");
+  assert.deepEqual(failures.map(x=>x.reason),["focus","mismatch","timeout"]);
+  const r=saved.get(name);
+  for(const entry of failures){
+    assert.deepEqual(entry,{id:r.row.id,proof,reason:entry.reason,ms:entry.ms});
+    assert.ok(Number.isInteger(entry.ms)&&entry.ms>=0);
+  }
+  Object.assign(r.stats,{attempts:4,consecutiveFailures:3,lastFailure:"timeout"});
+  assert.equal(lookup().state,"quarantined");
+  assert.equal(lookup().proof,undefined);
+  assert.equal(planRoute(query("home","items"),io).inspection.state,"unknown");
+  assert.match((await runFlow(retry,noTools,io)).reason,/Quarantined/);
+  assert.equal(failures.length,3);
+  await teach(io,name,"home","items",["gear"]);
+  assert.equal(saved.get(name).meta.expected,proof);
+  assert.equal(lookup().state,"known");
+});
+
+test("unreadable or invalid skills stop before input and write errors preserve the observed result",async()=>{
+  const {io,saved}=skillFixture();
+  const {name,proof}=await teach(io,"open.gear","home","items",["gear"]);
+  const retry={mode:"navigate",language:"en-US",route:{...chart,name,proof}};
+  const {row,stats}=saved.get(name);
+  assert.ok(validSkillRoute(row));
+  assert.ok(!validSkillRoute({...row,private:"unexpected"}));
+  assert.ok(!validSkillRoute({...row,edge:{...row.edge,to:"e".repeat(24)}}));
+  const bad=()=>{throw Error("Private storage details")};
+  let calls=0;
+  for(const routes of [bad,()=>[{...row,proof:"0".repeat(24),stats}],()=>[{...row,stats:{...stats,successes:2}}],
+      ()=>[{...row,stats},{...row,stats}]]){
+    const r=await runFlow(retry,()=>{calls++},{...io,skills:{...io.skills,routes}});
+    assert.equal(r.state,"stopped");
+    assert.equal(r.reason,"Skill route library unavailable");
+  }
+  assert.equal(calls,0);
+  const broken={...io,skills:{...io.skills,save:bad,failure:bad}};
+  const closed=await runFlow(retry,game([[],["Closed"]]).invoke,broken);
+  assert.match(closed.reason,/label missing/);
+  const active=game([[],["Context 0","Entry 0"],["Destination 0"]]);
+  const completed=await runFlow(retry,active.invoke,broken);
+  assert.equal(completed.state,"complete");
+  assert.deepEqual(completed.route,{state:"unavailable"});
+  assert.deepEqual(active.clicks,["Entry 0"]);
+  row.at-=31*86400000;
+  assert.equal(planRoute(query("home","items"),io).inspection.state,"unknown");
+});
 
 test("path minimizes verified clicks across directed routes, is read only and returns replayable proofs",async()=>{
   const {io,read}=fixture();

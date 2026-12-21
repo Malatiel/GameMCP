@@ -7,9 +7,11 @@ param(
     [ValidatePattern('^[a-z0-9_-]{1,32}$')][string]$Profile,
     [ValidateLength(1,80)][string]$Patch,
     [switch]$NoMemory,
+    [switch]$SkillMemory,
     [switch]$AllowInput
 )
 $ErrorActionPreference='Stop'
+if($NoMemory -and $SkillMemory){throw 'SkillMemory needs persistent storage. Remove one of the two flags.'}
 $root=Join-Path $PSScriptRoot 'limited'
 $node=Join-Path $root '.work\node-v24.24.0-win-x64\node.exe'
 $server=Join-Path $root 'out-fast'
@@ -31,6 +33,7 @@ $start.Environment['GAME_EXE']=$GameExe
 $start.Environment['GAME_FAST']='1'
 $start.Environment['GAME_INPUT']=if($AllowInput){'1'}else{'0'}
 $start.Environment['GAME_MEMORY']=if($NoMemory){'0'}else{'1'}
+$start.Environment['GAME_SKILLS']=if($SkillMemory){'1'}else{'0'}
 if($Adapter){$start.Environment['GAME_ADAPTER']=$Adapter}
 if($Profile){$start.Environment['GAME_PROFILE']=$Profile}
 if($Patch){$start.Environment['GAME_PATCH']=$Patch}

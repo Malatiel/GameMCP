@@ -58,6 +58,9 @@ if ($Fast) {
     }
     Copy-Item -LiteralPath "$PSScriptRoot\hot.mjs","$PSScriptRoot\server.mjs","$PSScriptRoot\profile-store.mjs","$PSScriptRoot\flow.mjs","$PSScriptRoot\routes.mjs" -Destination $out -Force
     Copy-Item -LiteralPath "$PSScriptRoot\adapters.mjs" -Destination $out -Force
+    Copy-Item -LiteralPath "$PSScriptRoot\skill-library.mjs","$PSScriptRoot\skill-store.mjs" -Destination $out -Force
+    Copy-Item -LiteralPath "$PSScriptRoot\memory-model.mjs","$PSScriptRoot\memory-store.mjs" -Destination $out -Force
+    Copy-Item -LiteralPath "$PSScriptRoot\inventory.mjs","$PSScriptRoot\inventory-scan.mjs" -Destination $out -Force
     Copy-Item -LiteralPath "$PSScriptRoot\director.mjs","$PSScriptRoot\signals.mjs","$PSScriptRoot\watch-profiles.mjs" -Destination $out -Force
     $adapters=Join-Path $out 'adapters'
     if (!(Test-Path -LiteralPath $adapters)) { New-Item -ItemType Directory -Path $adapters | Out-Null }

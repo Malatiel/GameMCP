@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- The optional `-SkillMemory` flag stores observations and learned routes in local SQLite databases. Agents can check what changed and which observations need review.
+- `game_inventory` reads a regular grid, recalls item categories and groups a reviewed plan by destination. Input remains opt-in. The server stops a transfer batch if a screen check fails.
+- The task client compares completed runs and calculates time and model usage per transfer. Reading Codex token records requires a separate `--usage` flag.
+
 ## 0.1.0-alpha.1
 
 First public source release for Windows x64. [Setup](README.md#try-it) · [Dawn of War IV demo](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4) · [Measurements](BENCHMARKS.md)

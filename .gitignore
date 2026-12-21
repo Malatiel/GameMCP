@@ -4,6 +4,10 @@
 limited/out*/
 limited/poe-out/
 **/profiles/
+skills.sqlite
+skills.sqlite-*
+memory.sqlite
+memory.sqlite-*
 **/.env*
 **/*.jsonl
 **/*.log

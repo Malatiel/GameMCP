@@ -116,13 +116,17 @@ function snapshot({fields}){
 }
 
 export async function character(arg,io){
-  const {id,panel,fields}=arg.character??{};
+  const {id,panel,fields,scheme="keyboard-mouse"}=arg.character??{};
   const {profiles,width,height,patch,scope}=io,lang=arg.language??"ru-RU";
   if(!profiles||!patch||!scope)return {state:"disabled"};
-  if(!slug(id)||!language(lang)||!size(width)||!size(height)||
+  if(!slug(id)||!slug(scheme)||!/^(keyboard-mouse|gamepad)(?:\.[a-z0-9_-]+)*$/.test(scheme)||
+      !language(lang)||!size(width)||!size(height)||
       (panel===undefined?(fields!==undefined||arg.refresh):!slug(panel)))
     throw Error("Expected character alias and optional panel");
-  const key=digest(JSON.stringify([profiles.game,patch,id])),session=digest(scope);
+  // Preserve existing mouse profiles and keep controller layouts independent.
+  const identity=[profiles.game,patch,id];
+  if(scheme!=="keyboard-mouse")identity.push(scheme);
+  const key=digest(JSON.stringify(identity)),session=digest(scope);
   const stamp=Date.now();
   const {data:raw,revision,warning}=profiles.read();
   const data=raw??{schema:1,screens:[]},chars=data.characters??[];
