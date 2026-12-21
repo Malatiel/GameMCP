@@ -2,11 +2,21 @@
 
 Give an AI agent a way to read a Windows game window, remember its interface and react to changes. GameMCP is a local [Model Context Protocol](https://modelcontextprotocol.io/) server. It starts with game input disabled.
 
-**Windows x64** · **stdio** · **0.1.0-alpha.1** · **MIT source** · **No local model required**
+**Windows x64** · **stdio** · **0.1.0-alpha.2** · **MIT source** · **No local model required**
 
 [![GameMCP controlling Space Marines in a Dawn of War IV single-player skirmish. Open the 62-second MP4.](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.jpg)](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4)
 
 [Download the demo · 62 s · 1080p · 65 MB](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4) · [Setup](#try-it) · [Tool examples](GUIDE.md) · [Measurements](BENCHMARKS.md) · [Security](SECURITY.md)
+
+## Inventory sorting in 0.1.0-alpha.2
+
+[![A chest opens to introduce the animated inventory sorting comparison.](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.jpg)](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.mp4)
+
+[Watch the 48-second animation](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.mp4) · [Download the slides](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.pdf) · [See the data and method](BENCHMARKS.md#inventory-sorting)
+
+An agent reviewed a plan for 17 transfers across five stash tabs. GameMCP ran the batch in **20.28 seconds** and checked the result of each move locally. The full session took 102.02 seconds, including inspection and planning.
+
+Across two live runs in *Path of Exile 2*, average time per transfer fell from 8.46 to 6.00 seconds. The runs used different loot and each version ran once. The animation illustrates the measured workflow. Check each game's rules before enabling input.
 
 ## How it works
 
@@ -44,7 +54,7 @@ pwsh -NoProfile -File .\limited\install.ps1 -CheckOnly
 pwsh -NoProfile -File .\limited\install.ps1
 ```
 
-You can also extract the [source release](https://github.com/Malatiel/GameMCP/releases/tag/v0.1.0-alpha.1) and run the two PowerShell commands from its root. The prerequisite check covers build tools. Check your Windows OCR languages separately.
+You can also extract the [source release](https://github.com/Malatiel/GameMCP/releases/tag/v0.1.0-alpha.2) and run the two PowerShell commands from its root. The prerequisite check covers build tools. Check your Windows OCR languages separately.
 
 The installer fetches pinned Node.js and Rust tools, resolves locked dependencies and builds locally. It does not configure your MCP client. The first build needs internet access unless you provide a [trusted offline cache](GUIDE.md#install-and-connect). No API key is needed for the build or the synthetic tests.
 

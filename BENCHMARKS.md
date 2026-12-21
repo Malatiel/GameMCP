@@ -2,6 +2,29 @@
 
 The best case for this server is repeated observation of an unchanged crop. For a changing game screen the advantage depends on which regions change, how often the agent needs pixels and how much context the client sends.
 
+## Inventory sorting
+
+[48-second animation](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.mp4) · [PDF slides](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.pdf) · [Editable HTML](benchmarks/inventory.html) · [Aggregate measurements](benchmarks/inventory.json)
+
+Two live sessions in *Path of Exile 2* used GameMCP to sort loot into storage. The agent kept waystones, tablets and quest items in the inventory. One transfer counts one item or stack, regardless of its size. The earlier workflow issued individual requests. The second used a reviewed plan, grouped transfers by destination and verified each outcome locally. Both runs had access to SQLite memory.
+
+| Metric | Earlier, 48 transfers | Planned, 17 transfers | Earlier per transfer | Planned per transfer | Change per transfer |
+|---|---:|---:|---:|---:|---:|
+| Elapsed time | 405.849 s | 102.019 s | 8.46 s | 6.00 s | −29.0% |
+| Model responses | 41 | 10 | 0.85 | 0.59 | −31.1% |
+| Uncached input plus output | 49,344 | 11,549 | 1,028 | 679 | −33.9% |
+| Total tokens including cached input | 4,787,154 | 921,530 | 99,732 | 54,208 | −45.6% |
+| Client MCP requests | 592 | 87 | 12.33 | 5.12 | −58.5% |
+| Time in MCP requests | 82.645 s | 36.048 s | 1.72 s | 2.12 s | +23.2% |
+
+We divided each total by the number of transfers before calculating changes. Each session covers the client connection, including inspection and planning. We reconstructed the earlier interval from logs and used the [task client](GUIDE.md#measure-a-task) for the later run. Client requests exclude calls the server makes internally. Model counts cover distinct responses logged in the primary Codex conversation during each interval. They exclude helper conversations and responses still in progress at the end.
+
+The planned session spent 20.284 seconds inside the transfer batch without an additional model response. This interval forms part of the 36.048 seconds spent in MCP requests. The remaining 65.971 seconds of the session include client work, waits and model responses. The animation uses the observed tab counts and illustrative timing for individual moves.
+
+After reconnection, the server recalled nine tabs and 28 visual signatures. All 12 occupied cells in the unchanged inventory matched the catalogue. This check covers persistence only. New loot can require review.
+
+Each workflow ran once. The amount and type of loot differed, so the results cannot isolate the effect of memory, predict a future speedup or estimate a bill. The model's input cache and the game's SQLite catalogue are separate. Both sessions used GameMCP, so this comparison says nothing about the relative performance of Computer Use.
+
 ## Dawn of War IV
 
 [Watch or download the field test · MP4](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4) · [Aggregate measurements](benchmarks/skirmish.json)

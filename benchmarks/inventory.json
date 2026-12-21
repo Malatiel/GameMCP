@@ -1,0 +1,53 @@
+{
+  "game": "Path of Exile 2",
+  "task": "Inventory sorting",
+  "unit": "One transfer moves one item or stack. Both runs used GameMCP. Each version ran once.",
+  "scope": "Client session, primary Codex thread only. Token counts exclude responses still in progress at the end.",
+  "runs": [
+    {
+      "name": "Earlier",
+      "transfers": 48,
+      "elapsed_ms": 405849,
+      "mcp_requests": 592,
+      "mcp_ms": 82645,
+      "model_responses": 41,
+      "input": 4779740,
+      "cached_input": 4737810,
+      "output": 7414,
+      "uncached_plus_output": 49344,
+      "total_tokens": 4787154
+    },
+    {
+      "name": "Planned",
+      "transfers": 17,
+      "elapsed_ms": 102019,
+      "mcp_requests": 87,
+      "mcp_ms": 36048,
+      "model_responses": 10,
+      "input": 920113,
+      "cached_input": 909981,
+      "output": 1417,
+      "uncached_plus_output": 11549,
+      "total_tokens": 921530,
+      "batch": {
+        "elapsed_ms": 20284,
+        "transfers": 17,
+        "destination_tabs": 5,
+        "transfers_by_tab": {
+          "uniques": 1,
+          "crafting": 1,
+          "runes": 2,
+          "currency": 12,
+          "gems": 1
+        },
+        "additional_model_responses": 0
+      },
+      "reconnect": {
+        "tabs": 9,
+        "stored_signatures": 28,
+        "occupied_cells": 12,
+        "cells_needing_review": 0
+      }
+    }
+  ]
+}

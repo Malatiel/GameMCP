@@ -1,6 +1,8 @@
 # Release notes
 
-## Unreleased
+## 0.1.0-alpha.2
+
+[Inventory sorting animation](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.mp4) · [Measurements and limitations](BENCHMARKS.md#inventory-sorting)
 
 - The optional `-SkillMemory` flag stores observations and learned routes in local SQLite databases. Agents can check what changed and which observations need review.
 - `game_inventory` reads a regular grid, recalls item categories and groups a reviewed plan by destination. Input remains opt-in. The server stops a transfer batch if a screen check fails.

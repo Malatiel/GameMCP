@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>GameMCP | Inventory sorting in Path of Exile 2</title>
+<style>
+  /* A standalone slide deck. Press Page Down or print with background graphics. */
+  :root {
+    --ink: #0c192c;
+    --paper: #f2f6ff;
+    --muted: #afc1d9;
+    --mint: #5ff3cc;
+    --lilac: #b5acff;
+    --gold: #ffbe67;
+    --green: #00765e;
+    --rust: #ab400f;
+    --quiet: #465970;
+  }
+  * { box-sizing: border-box }
+  html { scroll-snap-type: y mandatory; background: #050e1d }
+  body { margin: 0; font-family: Arial, sans-serif; font-variant-numeric: tabular-nums }
+  main { width: min(100vw, 177.77778vh); margin: auto; container-type: inline-size }
+  section {
+    position: relative; scroll-snap-align: center; aspect-ratio: 16/9;
+    margin: max(0px, (100vh - 56.25cqw) / 2) 0;
+    padding: 5.2cqw 6cqw 4cqw;
+    color: var(--ink); background: var(--paper);
+  }
+  section + section { margin-top: max(0px, 100vh - 56.25cqw) }
+  .dark { background: var(--ink); color: var(--paper) }
+  h1, h2, h3, p, pre, figure, dl, dd { margin: 0 }
+  h1 { font-size: 8.6cqw; line-height: .96; letter-spacing: -.061em }
+  h2 { font-size: 3.78cqw; letter-spacing: -.043em; line-height: 1.1 }
+  h3 { font-size: 2.03cqw; letter-spacing: -.025em; margin-bottom: .85cqw }
+  p { font-size: 1.83cqw; line-height: 1.37 }
+  h2 + p { color: var(--quiet); margin-top: 1.15cqw }
+  .dark h2 + p, .dark footer { color: var(--muted) }
+  footer {
+    position: absolute; bottom: 3.1cqw; left: 6cqw; right: 6cqw;
+    display: flex; justify-content: space-between; gap: 1em;
+    font-size: 1.2cqw; color: var(--quiet);
+  }
+  .cover { display: flex; align-items: center }
+  .brand { position: absolute; top: 5.1cqw; font-size: 2.5cqw; font-weight: bold; letter-spacing: -.04em }
+  .brand b, h1 strong { color: var(--mint) }
+  .cover p { margin-top: 2.6cqw; font-size: 2.02cqw; color: var(--muted) }
+  .chest {
+    position: absolute; right: 6cqw; top: 12.75cqw; break-inside: avoid;
+    font: bold 2.05cqw/1 Consolas, "Liberation Mono", monospace;
+    color: var(--mint); letter-spacing: -.025em;
+  }
+  .chest em { color: var(--lilac); font-style: normal }
+  .chest b { color: var(--gold) }
+  table { width: 100%; border-collapse: collapse; font-size: 1.83cqw }
+  th, td { padding: 1.09cqw 0; text-align: right; white-space: nowrap }
+  th { font-weight: normal; text-align: left }
+  td { font-weight: bold }
+  thead th { font-weight: bold; font-size: 1.34cqw; text-align: right; color: var(--quiet) }
+  thead th:first-child { text-align: left }
+  tbody tr { border-top: 1px solid #c2cede }
+  thead + tbody tr:first-child { border-top: 2px solid #637790 }
+  .rates { margin-top: 3.56cqw }
+  .rates th:first-child { width: 24cqw }
+  .rates td:nth-child(2), .rates td:nth-child(3) { width: 11cqw }
+  .rates thead th:last-child { text-align: left; padding-left: 5.5cqw }
+  .rates td:last-child { width: 7.6cqw; color: var(--green) }
+  .rates .more td:last-child { color: var(--rust) }
+  .rates .change { padding-left: 5.5cqw }
+  .delta { position: relative; height: 1.3cqw }
+  .delta::before {
+    content: ""; position: absolute; left: 66.667%; top: -1.25cqw;
+    height: 3.8cqw; width: 1px; background: #7e8ba0;
+  }
+  /* A shared axis from -60% to +30%, zero at two thirds of the width. */
+  .delta span {
+    display: block; position: absolute; height: 100%; right: 33.333%;
+    width: calc(var(--change) * 100% / 90); background: var(--green);
+  }
+  .more .delta span { left: 66.667%; right: auto; background: var(--rust) }
+  .batch { margin-top: 5.3cqw }
+  .track { display: flex; gap: .26cqw; height: 5.3cqw; margin-top: 1.35cqw }
+  .track span { background: var(--tone); flex: var(--ms) }
+  .timing { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 3.65cqw; margin-top: 3.75cqw }
+  .timing dt { font-weight: bold; font-size: 3.9cqw; letter-spacing: -.045em; color: var(--tone) }
+  .timing dd { margin-top: 1.12cqw; font-size: 1.76cqw; line-height: 1.4 }
+  .timing dd strong { display: block; margin-bottom: .53cqw }
+  .timing dd span { color: var(--muted) }
+  .moves { --tone: var(--mint); --ms: 20284 }
+  .other { --tone: var(--lilac); --ms: 15764 }
+  .rest { --tone: var(--gold); --ms: 65971 }
+  .summary { display: grid; grid-template-columns: 49cqw auto; gap: 5.4cqw; margin-top: 3.48cqw }
+  .summary table { font-size: 1.68cqw; align-self: start }
+  .summary td, .summary th { padding: .93cqw 0 }
+  .summary aside { padding-top: .75cqw }
+  .summary aside p { font-size: 1.7cqw; color: var(--quiet) }
+  .summary aside p + h3 { margin-top: 2.2cqw }
+  @page { size: 1280px 720px; margin: 0 }
+  @media print {
+    html, body { background: white; print-color-adjust: exact; -webkit-print-color-adjust: exact }
+    main { width: 1280px }
+    section, section + section { width: 1280px; height: 720px; margin: 0; break-after: page }
+    section:last-child { break-after: auto }
+  }
+</style>
+</head>
+<body>
+<main>
+<section class="dark cover" aria-labelledby="cover">
+  <div class="brand">Game<b>MCP</b></div>
+  <div>
+    <h1 id="cover">Inventory<br><strong>sorting</strong></h1>
+    <p>Two live runs in Path of Exile 2</p>
+  </div>
+  <pre class="chest" aria-hidden="true">
+        ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+      ▄█▀▀<em>██</em>▀▀▀▀▀▀▀▀▀▀▀▀▀<em>██</em>▀▀▀▀██▄
+    ▄█▀   <em>██</em>             <em>██</em>    ▀██▄
+   █▀     <em>██</em>             <em>██</em>     █░█
+  ███████████████████████████████░█
+  █░░░<em>████</em>░░░░░░░░░░░░░<em>████</em>░░░░░█░█
+  █░░░<em>█  █</em>░░░<b>▄███████▄</b>░<em>█  █</em>░░░░░█░█
+  ███████████<b>███▀ ▀███</b>███████████░█
+  █         <b> ██▄   ▄██</b>          █░█
+  ████<em>████</em>███<b>███▄ ▄███</b>█<em>████</em>██████░█
+  █░░░<em>█  █</em>░░░<b>▀███████▀</b>░<em>█  █</em>░░░░░█░█
+  █░░░<em>█  █</em>░░░░░░░░░░░░░<em>█  █</em>░░░░░█░█
+  █░░░<em>█  █</em>░░░░░░░░░░░░░<em>█  █</em>░░░░░█▄▀
+  ███████████████████████████████▀
+    ▀▀▀▀                    ▀▀▀▀</pre>
+  <footer><span>Windows x64</span><span>0.1.0-alpha.2</span></footer>
+</section>
+<section aria-labelledby="rates-title">
+  <h2 id="rates-title">Each transfer took 29% less time on average</h2>
+  <p>The earlier run moved 48 items or stacks. The new planner handled a smaller batch of 17.</p>
+  <table class="rates">
+    <thead><tr><th>Per transfer</th><th>Earlier</th><th>Planned</th><th colspan="2">Change from the earlier run</th></tr></thead>
+    <tbody>
+      <tr><th>Elapsed time</th><td>8.46 s</td><td>6.00 s</td>
+        <td class="change"><div class="delta"><span style="--change:29.02"></span></div></td><td>−29%</td></tr>
+      <tr><th>Model responses</th><td>0.85</td><td>0.59</td>
+        <td class="change"><div class="delta"><span style="--change:31.13"></span></div></td><td>−31%</td></tr>
+      <tr><th>Tokens¹</th><td>1,028</td><td>679</td>
+        <td class="change"><div class="delta"><span style="--change:33.92"></span></div></td><td>−34%</td></tr>
+      <tr><th>Client MCP requests</th><td>12.33</td><td>5.12</td>
+        <td class="change"><div class="delta"><span style="--change:58.51"></span></div></td><td>−59%</td></tr>
+      <tr class="more"><th>Time in MCP requests</th><td>1.72 s</td><td>2.12 s</td>
+        <td class="change"><div class="delta"><span style="--change:23.16"></span></div></td><td>+23%</td></tr>
+    </tbody>
+  </table>
+  <footer><span>¹ Uncached input plus output. Percentages use unrounded values from the GameMCP session logs.</span><span>02 / 04</span></footer>
+</section>
+<section class="dark" aria-labelledby="batch-title">
+  <h2 id="batch-title">One plan moved 17 items across five stash tabs</h2>
+  <p>GameMCP verified each transfer locally. The batch ran without another model response.</p>
+  <figure class="batch">
+    <h3>Time spent in the 102.02-second session</h3>
+    <div class="track" aria-hidden="true"><span class="moves"></span><span class="other"></span><span class="rest"></span></div>
+    <dl class="timing">
+      <div class="moves"><dt>20.28 s</dt><dd><strong>Transfer batch</strong>
+        <span>The server checked the active tab and verified that each move changed the inventory and stash.</span></dd></div>
+      <div class="other"><dt>15.76 s</dt><dd><strong>Other time in MCP</strong>
+        <span>The agent inspected tooltips, checked nine tabs and saved the updated inventory.</span></dd></div>
+      <div class="rest"><dt>65.97 s</dt><dd><strong>Outside MCP requests</strong>
+        <span>This includes model responses and client work. The timer cannot separate the two.</span></dd></div>
+    </dl>
+  </figure>
+  <footer><span>GameMCP client and batch timers. Segment lengths show shares of elapsed time. Rounding affects the sum.</span><span>03 / 04</span></footer>
+</section>
+<section aria-labelledby="summary-title">
+  <h2 id="summary-title">What the two sessions tell us</h2>
+  <p>Both runs used GameMCP. The second added a local batch planner and a catalogue of item icons.</p>
+  <div class="summary">
+    <table>
+      <thead><tr><th>Session totals</th><th>Earlier</th><th>Planned</th></tr></thead>
+      <tbody>
+        <tr><th>Transfers</th><td>48</td><td>17</td></tr>
+        <tr><th>Elapsed time</th><td>405.85 s</td><td>102.02 s</td></tr>
+        <tr><th>Client MCP requests</th><td>592</td><td>87</td></tr>
+        <tr><th>Model responses</th><td>41</td><td>10</td></tr>
+        <tr><th>Uncached input + output</th><td>49,344</td><td>11,549</td></tr>
+        <tr><th>All tokens including cache</th><td>4,787,154</td><td>921,530</td></tr>
+      </tbody>
+    </table>
+    <aside>
+      <h3>What the server remembered</h3>
+      <p>After reconnecting, GameMCP recalled nine tabs and 28 item signatures from SQLite. It recognised all 12 occupied cells in the unchanged inventory.</p>
+      <h3>What remains open</h3>
+      <p>Each version ran once with different loot. The results cannot isolate the effect of SQLite or predict the cost of a future run.</p>
+    </aside>
+  </div>
+  <footer><span>GameMCP session logs and reconnect check. Model counts cover the main Codex conversation during each session.</span><span>04 / 04</span></footer>
+</section>
+</main>
+</body>
+</html>

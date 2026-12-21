@@ -18,7 +18,7 @@ if (!nativeWin32 || !nativeEngine) throw new Error("Missing locally compiled Win
 const executable = (process.env.GAME_EXE ?? "").replace(/\.exe$/i, "").toLowerCase();
 if (executable && !/^[\p{L}\d_. -]{1,120}$/u.test(executable)) throw new Error("Invalid GAME_EXE");
 const permitInput = !!executable && process.env.GAME_INPUT === "1";
-const server = new McpServer({name: "gamemcp",version:"0.1.0-alpha.1"});
+const server = new McpServer({name: "gamemcp",version:"0.1.0-alpha.2"});
 const fastEnabled=process.env.GAME_FAST==="1"&&!!executable;
 const packs=fastEnabled?createRequire(import.meta.url)("../../adapters.mjs"):undefined;
 const adapter=fastEnabled?packs.adapterFor(executable,process.env.GAME_ADAPTER):undefined;
