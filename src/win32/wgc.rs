@@ -17,9 +17,9 @@
 //! (`hwnd` as `usize` + opts) over a crossbeam channel and blocks on the reply
 //! (`Result<WgcFrame, String>` — `Vec<u8>` is `Send`, no COM crosses threads).
 //!
-//! Frame pool is `CreateFreeThreaded` (no message pump / `DispatcherQueue`
-//! needed — proven by the Phase 0 spike, OQ5), drained by polling
-//! `TryGetNextFrame`.
+//! Single grabs poll a fresh `CreateFreeThreaded` pool. An adaptive survey
+//! keeps its own pool on this worker until close, error or a bounded timeout.
+//! Its FrameArrived callback only wakes the worker.
 //!
 //! ## Pixel contract (ADR-027 D4)
 //! Output is RGBA, top-down, opaque alpha, cropped to the frame's `ContentSize`
@@ -31,12 +31,13 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{bounded, Sender};
+use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender};
 use napi::bindgen_prelude::{AsyncTask, BigInt, Buffer};
 use napi::{Env, Task};
 use napi_derive::napi;
 
 use windows::core::Interface;
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -55,6 +56,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::types::{NativeWgcCaptureOptions, NativeWgcResult};
 
@@ -69,6 +71,8 @@ pub enum WgcError {
     Unsupported,
     /// `CreateForWindow` failed — window is gone or not capturable.
     InvalidWindow,
+    /// An observed change of the active survey target is terminal.
+    TargetChanged,
     /// No frame arrived within the timeout (idle / never-composited window).
     NoFrame,
     /// A windows-rs / COM call failed (device-level; the worker drops its
@@ -83,6 +87,7 @@ impl std::fmt::Display for WgcError {
         match self {
             WgcError::Unsupported => write!(f, "WGC unsupported on this OS"),
             WgcError::InvalidWindow => write!(f, "WGC CreateForWindow failed"),
+            WgcError::TargetChanged => write!(f, "WGC survey target changed"),
             WgcError::NoFrame => write!(f, "WGC produced no frame within timeout"),
             WgcError::Win(e) => write!(f, "WGC win32 error: {e}"),
             WgcError::Other(s) => write!(f, "WGC error: {s}"),
@@ -157,8 +162,7 @@ fn is_supported() -> bool {
 
 // ─── RAII close-guards (ADR-027 D6 cleanup uniformity, Opus review P2) ─────────
 // WGC objects implement WinRT `IClosable`. Dropping them already calls Release
-// (freeing per-call objects today), but the explicit `Close()` is the documented
-// dispose and matters once OQ6 (session reuse) lands. Wrapping pool/session/frame
+// but explicit `Close()` is the documented disposal. Wrapping pool/session/frame
 // in guards makes teardown uniform on EVERY exit path — including the `?`
 // early-returns between frame acquisition and the end of the function — mirroring
 // the RAII guard style in `gdi.rs` (DcGuard / BitmapGuard / SelectGuard). Drop is
@@ -243,13 +247,28 @@ fn build_device() -> Result<WgcDevice, WgcError> {
     }
 }
 
-/// Capture `hwnd` using an already-built device. Runs entirely on the worker
-/// thread. Per-call frame pool + session (cheap); device/context are reused.
-fn capture_with_device(
+// Struct fields drop in declaration order. Unsubscribe first, then close
+// the session before its pool, including when StartCapture fails.
+struct CaptureSource {
+    session: SessionGuard,
+    pool: PoolGuard,
+    subscription: Option<i64>,
+}
+
+impl Drop for CaptureSource {
+    fn drop(&mut self) {
+        if let Some(token) = self.subscription {
+            let _ = self.pool.RemoveFrameArrived(token);
+        }
+    }
+}
+
+fn open_source(
     dev: &WgcDevice,
     hwnd: HWND,
     opts: WgcCaptureOptions,
-) -> Result<WgcFrame, WgcError> {
+    wake: Option<Sender<()>>,
+) -> Result<CaptureSource, WgcError> {
     unsafe {
         // 1. GraphicsCaptureItem for this window (per-window — never locks the
         //    whole output, so it doesn't collide with DXGI duplication, §4).
@@ -285,7 +304,30 @@ fn capture_with_device(
             let _ = session.SetIsBorderRequired(false);
         }
 
-        session.StartCapture()?;
+        let mut source = CaptureSource { session, pool, subscription: None };
+        if let Some(tx) = wake {
+            source.subscription = Some(source.pool.FrameArrived(&TypedEventHandler::new(
+                move |_, _| {
+                    // Coalesce notifications. The pool owns the frames and
+                    // the worker drains it, even if a notification is late.
+                    let _ = tx.try_send(());
+                    Ok(())
+                },
+            ))?);
+        }
+        source.session.StartCapture()?;
+        Ok(source)
+    }
+}
+
+fn capture_with_device(
+    dev: &WgcDevice,
+    hwnd: HWND,
+    opts: WgcCaptureOptions,
+) -> Result<WgcFrame, WgcError> {
+    let source = open_source(dev, hwnd, opts, None)?;
+    let pool = &source.pool;
+    {
 
         // 3. Drain. The first frame after StartCapture can be stale; poll until
         //    a frame appears, then wait briefly and take the freshest buffered
@@ -314,7 +356,12 @@ fn capture_with_device(
         // Guard the chosen frame; the pool/session guards close on scope exit, so
         // the NoFrame path needs no manual cleanup.
         let frame = FrameGuard(latest.ok_or(WgcError::NoFrame)?);
+        read_frame(dev, &frame)
+    }
+}
 
+fn read_frame(dev: &WgcDevice, frame: &Direct3D11CaptureFrame) -> Result<WgcFrame, WgcError> {
+    unsafe {
         // 4. Content size (real captured pixels) — NOT item.Size(), which can
         //    be padded (ADR-027 D4).
         let content = frame.ContentSize()?;
@@ -383,6 +430,143 @@ fn capture_with_device(
     }
 }
 
+// ─── One foreground survey ────────────────────────────────────────────────────
+
+// SystemRelativeTime is QPC in 100 ns units. Match the kernel32 bindings in
+// windows-rs without enabling the full Win32_System_Performance feature.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn QueryPerformanceCounter(value: *mut i64) -> i32;
+    fn QueryPerformanceFrequency(value: *mut i64) -> i32;
+}
+
+fn qpc_100ns(count: i64, frequency: i64) -> Option<i64> {
+    if count < 0 || frequency <= 0 {
+        return None;
+    }
+    // Round up the barrier. A frame at the boundary cannot prove freshness.
+    let hz = i128::from(frequency);
+    ((i128::from(count) * 10_000_000 + hz - 1) / hz).try_into().ok()
+}
+
+fn qpc_now() -> Result<i64, WgcError> {
+    let (mut count, mut frequency) = (0, 0);
+    // SAFETY: both out pointers are valid aligned LARGE_INTEGER storage.
+    if unsafe { QueryPerformanceFrequency(&mut frequency) != 0 && QueryPerformanceCounter(&mut count) != 0 }
+        && let Some(time) = qpc_100ns(count, frequency)
+    {
+        return Ok(time);
+    }
+    Err(WgcError::Other("QPC unavailable".into()))
+}
+
+#[derive(PartialEq, Eq)]
+struct SurveyKey {
+    token: String,
+    hwnd_raw: usize,
+    pid: u32,
+}
+
+impl SurveyKey {
+    fn check(&self) -> Result<HWND, WgcError> {
+        let hwnd = HWND(self.hwnd_raw as *mut std::ffi::c_void);
+        let mut pid = 0;
+        // SAFETY: the OS validates the handle and writes to local storage.
+        unsafe {
+            if GetForegroundWindow() != hwnd
+                || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0
+                || pid != self.pid
+            {
+                return Err(WgcError::TargetChanged);
+            }
+        }
+        Ok(hwnd)
+    }
+}
+
+const SURVEY_IDLE: Duration = Duration::from_secs(2);
+const SURVEY_LIMIT: Duration = Duration::from_secs(32);
+
+// On some compositors a new frame carries a presentation timestamp a few
+// milliseconds ahead of the CPU. Never publish it until the counter catches
+// up. A larger clock mismatch is a reason to fall back to single captures.
+fn presentation_delay(stamp: i64, sampled: i64) -> Result<Duration, WgcError> {
+    let ahead = stamp.saturating_sub(sampled).max(0);
+    if ahead > 200_000 {
+        return Err(WgcError::Other("Invalid WGC timestamp".into()));
+    }
+    Ok(Duration::from_nanos(ahead as u64 * 100))
+}
+
+struct Survey {
+    key: SurveyKey,
+    source: CaptureSource,
+    wake: Receiver<()>,
+    last_time: i64,
+    expires: Instant,
+    idle: Instant,
+}
+
+impl Survey {
+    fn open(dev: &WgcDevice, key: SurveyKey) -> Result<Self, WgcError> {
+        let now = Instant::now();
+        let (tx, wake) = bounded(1);
+        let source = open_source(dev, key.check()?, WgcCaptureOptions::default(), Some(tx))?;
+        Ok(Self {
+            key, source, wake, last_time: 0,
+            expires: now + SURVEY_LIMIT,
+            idle: now + SURVEY_IDLE,
+        })
+    }
+
+    fn frame(&mut self, dev: &WgcDevice, barrier: i64, deadline: Instant) -> Result<WgcFrame, WgcError> {
+        let deadline = deadline.min(self.expires);
+        // Do not mistake an already queued frame with a leading presentation
+        // timestamp for a new frame after an input. Drain the two pool slots.
+        for _ in 0..2 {
+            let Ok(frame) = self.source.pool.TryGetNextFrame() else { break };
+            drop(FrameGuard(frame));
+        }
+        let after = barrier.max(self.last_time).max(qpc_now()?);
+        loop {
+            if Instant::now() >= deadline {
+                return Err(WgcError::NoFrame);
+            }
+            self.key.check()?;
+            if let Ok(frame) = self.source.pool.TryGetNextFrame() {
+                let frame = FrameGuard(frame);
+                let stamp = frame.SystemRelativeTime()?.Duration;
+                if stamp <= after {
+                    continue;
+                }
+                presentation_delay(stamp, qpc_now()?)?;
+                let result = read_frame(dev, &frame)?;
+                let delay = presentation_delay(stamp, qpc_now()?)?;
+                if !delay.is_zero() {
+                    if Instant::now() + delay >= deadline {
+                        return Err(WgcError::NoFrame);
+                    }
+                    std::thread::sleep(delay);
+                    if stamp > qpc_now()? {
+                        return Err(WgcError::NoFrame);
+                    }
+                }
+                self.key.check()?;
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(WgcError::NoFrame);
+                }
+                self.last_time = stamp;
+                self.idle = now + SURVEY_IDLE;
+                return Ok(result);
+            }
+            // A notification may describe a frame just drained. Always
+            // check the pool again, keeping the original absolute deadline.
+            self.wake.recv_deadline(deadline).map_err(|_| WgcError::NoFrame)?;
+        }
+    }
+}
+
 // ─── Dedicated worker thread ──────────────────────────────────────────────────
 
 enum WgcCmd {
@@ -390,6 +574,15 @@ enum WgcCmd {
         hwnd_raw: usize,
         opts: WgcCaptureOptions,
         reply: Sender<Result<WgcFrame, String>>,
+    },
+    SurveyFrame {
+        key: SurveyKey,
+        deadline: Instant,
+        reply: Sender<Result<WgcFrame, String>>,
+    },
+    SurveyClose {
+        token: String,
+        reply: Sender<()>,
     },
 }
 
@@ -414,13 +607,47 @@ fn worker() -> &'static WgcWorker {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 }
                 let mut dev: Option<WgcDevice> = None;
-                while let Ok(cmd) = rx.recv() {
+                let mut survey: Option<Survey> = None;
+                loop {
+                    let cmd = if let Some(active) = &survey {
+                        match rx.recv_deadline(active.idle.min(active.expires)) {
+                            Ok(cmd) => cmd,
+                            Err(RecvTimeoutError::Disconnected) => break,
+                            Err(RecvTimeoutError::Timeout) => {
+                                survey = None;
+                                continue;
+                            }
+                        }
+                    } else {
+                        let Ok(cmd) = rx.recv() else { break };
+                        cmd
+                    };
                     match cmd {
+                        WgcCmd::SurveyClose { token, reply } => {
+                            if survey.as_ref().is_some_and(|s| s.key.token == token) {
+                                survey = None;
+                            }
+                            // Acknowledge only after the pool and session close.
+                            let _ = reply.send(());
+                        }
+                        WgcCmd::SurveyFrame { key, deadline, reply } => {
+                            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                run_survey(&mut dev, &mut survey, key, deadline)
+                            })).unwrap_or_else(|_| Err(WgcError::Other("WGC survey panicked".into())));
+                            if result.is_err() {
+                                survey = None;
+                                dev = None;
+                            }
+                            if reply.send(result.map_err(|e| e.to_string())).is_err() {
+                                survey = None;
+                            }
+                        }
                         WgcCmd::Capture {
                             hwnd_raw,
                             opts,
                             reply,
                         } => {
+                            survey = None;
                             // Defensive: a panic in capture (a bug) must not
                             // permanently wedge the worker. catch_unwind keeps
                             // the thread alive; the cached device is dropped
@@ -459,16 +686,7 @@ fn run_capture(
     hwnd_raw: usize,
     opts: WgcCaptureOptions,
 ) -> Result<WgcFrame, String> {
-    if !is_supported() {
-        return Err(WgcError::Unsupported.to_string());
-    }
-    if dev.is_none() {
-        match build_device() {
-            Ok(d) => *dev = Some(d),
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    let d = dev.as_ref().expect("device just ensured");
+    let d = ensure_device(dev).map_err(|e| e.to_string())?;
     let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
     match capture_with_device(d, hwnd, opts) {
         Ok(f) => Ok(f),
@@ -482,6 +700,37 @@ fn run_capture(
             Err(e.to_string())
         }
     }
+}
+
+fn ensure_device(dev: &mut Option<WgcDevice>) -> Result<&WgcDevice, WgcError> {
+    if !is_supported() {
+        return Err(WgcError::Unsupported);
+    }
+    if dev.is_none() {
+        *dev = Some(build_device()?);
+    }
+    Ok(dev.as_ref().expect("device just ensured"))
+}
+
+fn run_survey(
+    dev: &mut Option<WgcDevice>,
+    survey: &mut Option<Survey>,
+    key: SurveyKey,
+    deadline: Instant,
+) -> Result<WgcFrame, WgcError> {
+    if Instant::now() >= deadline {
+        return Err(WgcError::NoFrame);
+    }
+    // Sample on the worker after the caller has finished the preceding move,
+    // before startup so that a first frame generated during startup is valid.
+    let barrier = qpc_now()?;
+    let device = ensure_device(dev)?;
+    let active = match survey {
+        Some(active) if active.key == key => active,
+        Some(_) => return Err(WgcError::TargetChanged),
+        None => survey.insert(Survey::open(device, key)?),
+    };
+    active.frame(device, barrier, deadline)
 }
 
 /// Send a capture request to the worker and block for the reply. Called from a
@@ -513,9 +762,15 @@ pub fn capture_via_worker(hwnd_raw: usize, opts: WgcCaptureOptions) -> Result<Wg
 
 // ─── napi surface ─────────────────────────────────────────────────────────────
 
-pub struct Win32WgcCaptureTask {
-    hwnd_raw: Option<usize>,
-    opts: WgcCaptureOptions,
+pub enum Win32WgcCaptureTask {
+    Single {
+        hwnd_raw: Option<usize>,
+        opts: WgcCaptureOptions,
+    },
+    Survey {
+        frames: Receiver<Result<WgcFrame, String>>,
+        deadline: Instant,
+    },
 }
 
 impl Task for Win32WgcCaptureTask {
@@ -523,9 +778,15 @@ impl Task for Win32WgcCaptureTask {
     type JsValue = NativeWgcResult;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        let hwnd_raw = self.hwnd_raw.ok_or_else(super::handle::not_a_handle)?;
-        let frame = capture_via_worker(hwnd_raw, self.opts)
-            .map_err(napi::Error::from_reason)?;
+        let frame = match self {
+            Self::Single { hwnd_raw, opts } => {
+                let raw = hwnd_raw.ok_or_else(super::handle::not_a_handle)?;
+                capture_via_worker(raw, *opts)
+            }
+            Self::Survey { frames, deadline } => frames
+                .recv_deadline(*deadline + Duration::from_millis(250))
+                .map_err(|_| napi::Error::from_reason("WGC survey worker timed out"))?,
+        }.map_err(napi::Error::from_reason)?;
         Ok(NativeWgcResult {
             data: Buffer::from(frame.data),
             width: frame.width,
@@ -551,20 +812,117 @@ pub fn win32_wgc_capture_window(
     opts: Option<NativeWgcCaptureOptions>,
 ) -> AsyncTask<Win32WgcCaptureTask> {
     // internal #303 — the shared rule; a value that names no window fails in compute, as capture errors do.
-    AsyncTask::new(Win32WgcCaptureTask {
+    AsyncTask::new(Win32WgcCaptureTask::Single {
         hwnd_raw: super::handle::handle_value(&hwnd).map(|v| v as usize),
         opts: opts.into(),
     })
+}
+
+fn valid_token(token: &str) -> bool {
+    token.len() == 24 && token.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Lazily open a per-survey capture session. Queue from the calling thread
+/// so a following close cannot overtake the frame on the libuv thread pool.
+#[napi]
+pub fn win32_wgc_survey_frame(
+    hwnd: BigInt,
+    pid: f64,
+    token: String,
+    timeout_ms: f64,
+) -> napi::Result<AsyncTask<Win32WgcCaptureTask>> {
+    let hwnd_raw = super::handle::handle_value(&hwnd)
+        .filter(|&v| v != 0)
+        .ok_or_else(super::handle::not_a_handle)? as usize;
+    if !valid_token(&token)
+        || !(1.0..=u32::MAX as f64).contains(&pid) || pid.fract() != 0.0
+        || !(1.0..=1500.0).contains(&timeout_ms) || timeout_ms.fract() != 0.0
+    {
+        return Err(napi::Error::from_reason("Invalid WGC survey options"));
+    }
+    let key = SurveyKey { token, hwnd_raw, pid: pid as u32 };
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+    let (reply, frames) = bounded(1);
+    worker().tx.try_send(WgcCmd::SurveyFrame { key, deadline, reply })
+        .map_err(|_| napi::Error::from_reason("WGC worker unavailable"))?;
+    Ok(AsyncTask::new(Win32WgcCaptureTask::Survey { frames, deadline }))
+}
+
+pub struct Win32WgcCloseTask(Receiver<()>);
+
+impl Task for Win32WgcCloseTask {
+    type Output = bool;
+    type JsValue = bool;
+
+    fn compute(&mut self) -> napi::Result<bool> {
+        self.0.recv_timeout(SURVEY_IDLE)
+            .map_err(|_| napi::Error::from_reason("WGC survey close timed out"))?;
+        Ok(true)
+    }
+
+    fn resolve(&mut self, _env: Env, closed: bool) -> napi::Result<bool> {
+        Ok(closed)
+    }
+}
+
+/// Idempotent. A late close from a previous survey cannot stop the next one.
+#[napi]
+pub fn win32_wgc_survey_close(token: String) -> napi::Result<AsyncTask<Win32WgcCloseTask>> {
+    if !valid_token(&token) {
+        return Err(napi::Error::from_reason("Invalid WGC survey token"));
+    }
+    let (reply, closed) = bounded(1);
+    worker().tx.try_send(WgcCmd::SurveyClose { token, reply })
+        .map_err(|_| napi::Error::from_reason("WGC worker unavailable"))?;
+    Ok(AsyncTask::new(Win32WgcCloseTask(closed)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // The capture path itself needs a live GPU desktop (non-hermetic — CI is
-    // 2-core headless), so it is validated by the Phase 0 spike + the napi
-    // dogfood, not here. CI compiles this module (check:rs-test-compile). These
-    // tests pin the pure option-mapping contract that the napi entry depends on.
+    // These checks require no graphics device or capture of a live window.
+
+    #[test]
+    fn survey_barrier_rounds_up_in_frame_time_units_without_overflow() {
+        assert_eq!(qpc_100ns(10_000_000, 10_000_000), Some(10_000_000));
+        assert_eq!(qpc_100ns(1, 3), Some(3_333_334));
+        assert_eq!(qpc_100ns(i64::MAX, 10_000_000), Some(i64::MAX));
+        assert_eq!(qpc_100ns(i64::MAX, 1), None);
+        assert_eq!(qpc_100ns(1, 0), None);
+        assert_eq!(qpc_100ns(-1, 10_000_000), None);
+        let start = qpc_now().unwrap();
+        assert!(qpc_now().unwrap() >= start);
+    }
+
+    #[test]
+    fn small_presentation_leads_wait_but_clock_mismatches_are_rejected() {
+        assert_eq!(presentation_delay(4, 8).unwrap(), Duration::ZERO);
+        assert_eq!(presentation_delay(34_309, 1).unwrap(), Duration::from_nanos(3_430_800));
+        assert!(presentation_delay(200_001, 0).is_err());
+        assert!(presentation_delay(i64::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn survey_refuses_invalid_session_tokens() {
+        assert!(valid_token("0123456789abcdef01234567"));
+        assert!(!valid_token("0123456789abcdef0123456"));
+        assert!(!valid_token("0123456789abcdef012345678"));
+        assert!(!valid_token("0123456789abcdef0123456g"));
+    }
+
+    #[test]
+    fn expired_survey_request_never_opens_a_capture_session() {
+        let key = SurveyKey {
+            token: "0123456789abcdef01234567".into(),
+            hwnd_raw: 0,
+            pid: 1,
+        };
+        let (mut device, mut survey) = (None, None);
+        let result = run_survey(&mut device, &mut survey, key, Instant::now());
+        assert!(matches!(result, Err(WgcError::NoFrame)));
+        assert!(survey.is_none() && device.is_none());
+    }
 
     #[test]
     fn options_default_when_none() {

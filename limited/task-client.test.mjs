@@ -11,7 +11,7 @@ import {join} from "node:path";
 const backend=`
 import {createInterface} from "node:readline";
 let calls=0;
-const tools=["game_window","game_view","game_inventory","game_memory"].map(name=>({name,inputSchema:{type:"object"}}));
+const tools=["game_window","game_view","game_inventory","game_memory","game_director","game_scene"].map(name=>({name,inputSchema:{type:"object"}}));
 for await(const line of createInterface({input:process.stdin})){
   const {id,method,params}=JSON.parse(line);
   if(id===undefined)continue;
@@ -25,6 +25,10 @@ for await(const line of createInterface({input:process.stdin})){
     if(name==="game_window")result={content:[text({calls,input:process.env.GAME_INPUT,skills:process.env.GAME_SKILLS,
       exe:process.env.GAME_EXE,secret:process.env.TEST_SECRET,permission:process.permission.has("fs.write","../task-client.mjs")})]};
     if(name==="game_view")result={content:[text({width:42}),{type:"image",mimeType:"image/png",data:"YWJj"}]};
+    if(name==="game_director"||name==="game_scene")result={content:[text({metrics:{frames:9,verified:2}})]};
+    if(name==="game_scene"&&args.mode==="survey")result={content:[text({
+      state:"stopped",metrics:{frames:10,hovers:3,verified:2}
+    })]};
     if(name==="game_inventory")result={content:[text(args.mode==="run"?{state:"complete",items:4}:{state:"observed",occupied:11})]};
     if(name==="game_memory")result={isError:true,content:[{type:"text",text:"Stale observation"}]};
   }
@@ -51,9 +55,9 @@ function setup(t){
       return next(name.startsWith("./.work/source/node_modules/")?new URL(name,${JSON.stringify(import.meta.url)}).href:name,context)
     }});
   `);
-  return async (requests,keepOpen=false)=>{
+  return async (requests,keepOpen=false,argv=[],expectedExit=0)=>{
     const child=spawn(process.execPath,["--import",sdk,join(folder,"task-client.mjs"),
-      "--game","demo","--task","scan"],{cwd:tmpdir(),windowsHide:true,
+      "--game","demo","--task","scan",...argv],{cwd:tmpdir(),windowsHide:true,
       env:{...process.env,GAME_EXE:"Fixture.exe",GAME_INPUT:"",GAME_SKILLS:"0",TEST_SECRET:"private",
         NODE_OPTIONS:"",NODE_PATH:"",CODEX_THREAD_ID:""},timeout:6000});
     let output="",errors="";
@@ -62,7 +66,7 @@ function setup(t){
     for(const r of requests)child.stdin.write((typeof r==="string"?r:JSON.stringify(r))+"\n");
     if(!keepOpen)child.stdin.end();
     const [exit]=await once(child,"close");
-    assert.equal(exit,0,errors);
+    assert.equal(exit,expectedExit,errors);
     return output.trim().split("\n").map(line=>JSON.parse(line));
   };
 }
@@ -84,6 +88,51 @@ test("JSONL requests share a restricted server and finish closes it even with st
   const [last]=await run([{finish:true,completed:true,items:3,operations:7,observations:2}]);
   assert.equal(last.metrics.delta.items,-5);
   assert.equal(last.metrics.delta.observations,-2);
+});
+
+test("director observations count requests separately from frames and verified inputs",async t=>{
+  const run=setup(t);
+  const requests=["sample","changes","watch","start","poll","stop","run"].map(mode=>({name:"game_director",args:{mode}}));
+  const result=await run([...requests,{finish:true,completed:true}]);
+  const m=result.at(-1).metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpObservations,m.observations,m.mcpInputs,m.operations],[7,5,5,1,2]);
+});
+
+test("one scene queue counts as one observation regardless of the number of frames",async t=>{
+  const run=setup(t);
+  const requests=[undefined,"image","ascii","map","delta","queue","learn","run"].map(mode=>({name:"game_scene",args:{mode}}));
+  const result=await run([...requests,{finish:true,completed:true}]);
+  const m=result.at(-1).metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpObservations,m.observations,m.mcpInputs,m.operations],[8,6,6,1,2]);
+});
+
+test("a stopped survey counts one observation and one input RPC, and only confirmed tooltips",async t=>{
+  const run=setup(t);
+  const [,last]=await run([{name:"game_scene",args:{mode:"survey",since:"a".repeat(24)}},
+    {finish:true,completed:false}]);
+  const m=last.metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpObservations,m.observations,m.mcpInputs,m.operations,m.items],
+    [1,1,1,1,2,0]);
+});
+
+test("a local usage log requires launcher opt-in and cannot be selected by a finish message",async t=>{
+  const run=setup(t);
+  const directory=mkdtempSync(join(tmpdir(),"local-usage-"));
+  const log=join(directory,"private.jsonl");
+  writeFileSync(log,JSON.stringify({type:"token_usage_record",timestamp:1,payload:{
+    response_id:"outside",usage:{input_tokens:50,cached_input_tokens:20,output_tokens:8}
+  }}));
+  t.after(()=>{unlinkSync(log);rmdirSync(directory)});
+  const [denied]=await run([],false,["--log",log],1);
+  assert.match(denied.error,/--usage/);
+  const finish={finish:true,completed:true};
+  const [invalid,off]=await run([{...finish,usage:true,path:log},finish]);
+  assert.match(invalid.error,/Invalid task request/);
+  assert.equal(off.metrics.current.usageState,"disabled");
+  const [recorded]=await run([finish],false,["--usage","--log",log]);
+  assert.equal(recorded.metrics.current.usageState,"recorded");
+  assert.equal(recorded.metrics.current.llmCalls,0);
+  assert.doesNotMatch(JSON.stringify(recorded),/private\.jsonl|outside/);
 });
 
 test("invalid arguments stay local, server failures are counted and EOF marks the task incomplete",async t=>{

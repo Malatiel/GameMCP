@@ -14,7 +14,7 @@ test("public PowerShell launcher ignores ambient input and serves a real stdio c
   t.after(()=>client.close());
   await client.connect(transport);
   const names=(await client.listTools()).tools.map(t=>t.name);
-  assert.deepEqual(names.sort(),["game_director","game_fast","game_flow","game_read","game_view","game_window"]);
+  assert.deepEqual(names.sort(),["game_director","game_fast","game_flow","game_intent","game_read","game_scene","game_view","game_window"]);
   const call=(name,args)=>client.callTool({name,arguments:args},undefined,{timeout:5000});
   const idle=await call("game_director",{mode:"poll"});
   assert.deepEqual(JSON.parse(idle.content[0].text),{state:"idle"});

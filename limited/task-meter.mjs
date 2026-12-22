@@ -13,6 +13,14 @@ const tokens=["llmCalls","input","cached","uncached","output","total","nonCached
 const metrics=["wallMs",...counts,...rpc,...tokens];
 const summaryKeys=new Set([...metrics,"startedMs","endedMs","completed","usageState"]);
 const observations=new Set(["game_view","game_read","game_fast","game_window"]);
+export function isObservation(name,mode){
+  return observations.has(name)||name==="game_intent"&&["read","prepare","take","survey","run"].includes(mode)||name==="game_inventory"&&mode==="inspect"||
+    name==="game_scene"&&[undefined,"image","ascii","map","delta","queue","survey"].includes(mode)||
+    name==="game_director"&&["sample","changes","watch","start","poll"].includes(mode);
+}
+export function countsVerified(name,mode){
+  return name==="game_director"&&mode==="run"||["game_intent","game_scene"].includes(name)&&(mode==="run"||mode==="survey");
+}
 const inputs=new Set(["game_input","game_shortcut","game_activate"]);
 const fields=(keys,value)=>Object.fromEntries(keys.map(k=>[k,value(k)]));
 const integer=n=>Number.isSafeInteger(n)&&n>=0;
@@ -129,9 +137,10 @@ export function openTaskMeter(options){
     const before=clock();
     pending++;
     stats.mcpCalls++;
-    if(observations.has(name)||name==="game_inventory"&&mode==="inspect")stats.mcpObservations++;
+    if(isObservation(name,mode))stats.mcpObservations++;
     if(inputs.has(name)&&!(name==="game_shortcut"&&mode==="lookup")||
-        name==="game_inventory"&&(mode==="run"||mode==="survey"))stats.mcpInputs++;
+        name==="game_inventory"&&(mode==="run"||mode==="survey")||
+        countsVerified(name,mode))stats.mcpInputs++;
     try{
       const response=await run();
       if(response?.isError)stats.mcpErrors++;

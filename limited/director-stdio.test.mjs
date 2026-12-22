@@ -4,6 +4,36 @@ import {setTimeout as delay} from "node:timers/promises";
 import {Client} from "./.work/source/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js";
 import {StdioClientTransport} from "./.work/source/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js";
 
+test("compiled scene rechecks an object by ID after hover and confirms the effect twice",{timeout:15000},async t=>{
+  const client=new Client({name:"scene-action-check",version:"1"});
+  const transport=new StdioClientTransport({
+    command:process.execPath,cwd:import.meta.dirname,stderr:"pipe",
+    args:["--permission","--allow-fs-read=.","--allow-addons","--disable-proto=throw",
+      "--preserve-symlinks","--preserve-symlinks-main","--import","./fixtures/director-window.mjs","out-fast/server.mjs"],
+    env:{GAME_EXE:"",GAME_FAST:"1",GAME_INPUT:"1",GAME_MEMORY:"0",GAME_SKILLS:"0",
+      GAME_ADAPTER:"generic",GAME_SCENE_FIXTURE:"1"}
+  });
+  t.after(()=>client.close());
+  await client.connect(transport);
+  const call=async(args,name="game_scene")=>{
+    const r=await client.callTool({name,arguments:args});
+    assert.ok(!r.isError,r.content[0].text);
+    return JSON.parse(r.content[0].text);
+  };
+  assert.deepEqual((await call({},"game_window")).matching,[{pid:417701,foreground:true,readiness:"virtual-window"}]);
+  const first=await call({mode:"map",review:0});
+  const button=first.objects.find(o=>o.label==="Play");
+  assert.deepEqual(button.actions,["click"]);
+  const req={mode:"run",since:first.cursor,review:0,steps:[
+    {op:"click",id:button.id,label:"Play",expect:{label:"Ready"}}]};
+  const result=await call(req);
+  assert.equal(result.state,"complete",result.reason);
+  const {attempts,verified,frames,ocrCalls}=result.metrics;
+  assert.deepEqual([attempts,verified,frames,ocrCalls],[1,1,4,4]);
+  assert.equal(result.reports[0].objects[0].label,"Ready");
+  assert.equal((await call(req)).state,"expired");
+});
+
 test("compiled director watches across requests, cancels and verifies a virtual click over stdio",{timeout:20000},async t=>{
   const client=new Client({name:"director-check",version:"1"});
   const transport=new StdioClientTransport({
@@ -24,6 +54,19 @@ test("compiled director watches across requests, cancels and verifies a virtual 
   const region={x:12,y:20,width:8,height:8};
   const probes=[{id:"ready",kind:"color",region,rgb:[255,0,0],tolerance:0},
     {id:"done",kind:"color",region,rgb:[0,255,0],tolerance:0}];
+  const preview=await call({region,previewWidth:160},"game_view");
+  assert.equal(preview.input,false);
+  assert.deepEqual(preview.preview,{width:8,height:8});
+  const baseline=await call({mode:"events",region,waitMs:0},"game_fast");
+  assert.equal(baseline.state,"baseline");
+  const first=await call({mode:"changes",probes:[...probes,
+    {id:"border",kind:"signature",region:{...region,x:0}}]});
+  assert.equal(first.state,"snapshot");
+  assert.equal(first.values.ready,100);
+  const still=await call({mode:"changes",since:first.cursor});
+  assert.equal(still.state,"unchanged");
+  assert.deepEqual(still.values,{});
+  assert.equal(still.metrics.reused,3);
   const poll=async predicate=>{
     for(let n=0;n<80;n++){
       const current=await call({mode:"poll"});
@@ -47,5 +90,10 @@ test("compiled director watches across requests, cancels and verifies a virtual 
   assert.deepEqual(run.values,{ready:0,done:100});
   assert.deepEqual([run.metrics.hovers,run.metrics.attempts,run.metrics.verified],[1,1,1]);
   assert.ok(run.metrics.frames>=3);
+  const change=await call({mode:"changes",since:still.cursor});
+  assert.equal(change.state,"delta");
+  assert.deepEqual(change.values,{ready:0,done:100});
+  const event=await call({mode:"events",region,after:baseline.hash,waitMs:0,stableFrames:1},"game_fast");
+  assert.equal(event.state,"changed");
   assert.deepEqual((await call({mode:"poll"})).tasks,[{id:"press",state:"complete",verified:1}]);
 });

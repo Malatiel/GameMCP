@@ -20,7 +20,7 @@ const {values}=parseArgs({options:{
   skills:{type:"boolean"},profile:{type:"boolean"},usage:{type:"boolean"},tool:{type:"string"},repeat:{type:"string"}
 }});
 const tool=values.tool??"game_flow";
-if(!["game_flow","game_skills","game_memory","game_inventory","game_director","game_window","game_fast","game_view","game_read","game_rank","game_activate","game_shortcut"].includes(tool))
+if(!["game_flow","game_skills","game_memory","game_inventory","game_director","game_scene","game_intent","game_window","game_fast","game_view","game_read","game_rank","game_activate","game_shortcut"].includes(tool))
   throw Error("Unsupported one-shot tool");
 if(["game_skills","game_memory","game_inventory"].includes(tool)&&!values.skills)throw Error("Supply --skills to enable SQLite memory");
 const repeat=Number(values.repeat??1);
@@ -29,6 +29,9 @@ const args=values.status?null:JSON.parse(await text(process.stdin));
 if(tool==="game_director"&&["start","poll","stop"].includes(args?.mode))
   throw Error("Use watch, or use a persistent MCP connection for start/poll/stop");
 if(tool==="game_inventory"&&args.mode!=="inspect")throw Error("Use task-client.mjs for a persistent inventory session");
+if(tool==="game_intent"&&["prepare","take","run"].includes(args?.mode))throw Error("Use a persistent intent session");
+if(tool==="game_scene"&&(args?.since||["delta","learn","run","survey"].includes(args?.mode)))
+  throw Error("Use task-client.mjs for a persistent scene session");
 if(repeat>1&&!["auto","character","layout","hud","scan"].includes(args.mode))throw Error("Not a repeatable observation");
 // Selection belongs to the trusted launcher. A request can never name an exe.
 // An unconfigured client can inspect the tool list but can never capture or act.
@@ -47,7 +50,7 @@ const client=new Client({name:"local-game-flow",version:"1"});
 const profiler=values.profile?profileTransport(transport):null;
 const call=async(name,args)=>{
   const reply=await client.callTool({name,arguments:args},undefined,{timeout:args?.mode==="batch"?115000:65000});
-  if((name==="game_fast"||name==="game_view"||name==="game_inventory")&&!reply.isError){
+  if((name==="game_fast"||name==="game_view"||name==="game_inventory"||name==="game_scene"||name==="game_intent")&&!reply.isError){
     const [part,...parts]=reply.content;
     const report=JSON.parse(part.text);
     if(parts.length){
@@ -90,7 +93,8 @@ if(values.usage||values.since)try{
   report.usage=await currentUsage({start:values.since});
   report.usage.scope=values.since?"thread-since":"thread-current-turn";
 }catch{report.usage={state:"unavailable"}}
-try{console.log(["game_fast","game_view","game_inventory"].includes(tool)?JSON.stringify(report):await encodeReport(report,values.compact))}
+if(tool==="game_intent"&&args?.format==="table"&&report.state==="complete"&&report.table&&!values.profile&&!values.usage&&!values.since&&!report.decision&&!report.warning&&!report.memory)console.log(report.table);
+else try{console.log(["game_fast","game_view","game_inventory","game_scene","game_intent"].includes(tool)?JSON.stringify(report):await encodeReport(report,values.compact))}
 catch(error){
   console.log(JSON.stringify({state:"error",reason:String(error.message).slice(0,160)}));
   process.exitCode=1;

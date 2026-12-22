@@ -36,6 +36,7 @@ try {
     & $node fields.mjs
     if ($LASTEXITCODE) {throw 'Bundle failed'}
 }finally{Pop-Location}
+Copy-Item -LiteralPath "$PSScriptRoot\preview.mjs" -Destination $out -Force
 if (Select-String -LiteralPath "$out\dist\engine\limited.mjs" -Quiet -Pattern '^(?!\s*(\*|//)).*(node:child_process|node:http|node:net|node:dns|node:dgram|key_locker|screenshot-cache|win-ocr\.exe|\beval\()') {throw 'Unexpected capabilities in bundle'}
 if ($Fast) {
     $entry=[IO.File]::ReadAllText("$PSScriptRoot\native.js").Replace('desktop-touch-engine.win32-x64-msvc.node',$moduleName)
@@ -53,7 +54,7 @@ if ($Fast) {
     $version='v'+[datetime]::UtcNow.Ticks+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
     $release=Join-Path $target $version
     New-Item -ItemType Directory -Path $release | Out-Null
-    foreach($part in 'api','layout','events','observe','cards','rank','memory','scan','knowledge','fingerprints','card-retry','market-review','transfer','character','geometry','icons') {
+    foreach($part in 'api','layout','events','observe','cards','rank','memory','scan','knowledge','fingerprints','card-retry','market-review','transfer','character','geometry','icons','decision') {
         Copy-Item -LiteralPath "$PSScriptRoot\fast\$part.mjs" -Destination $release
     }
     Copy-Item -LiteralPath "$PSScriptRoot\hot.mjs","$PSScriptRoot\server.mjs","$PSScriptRoot\profile-store.mjs","$PSScriptRoot\flow.mjs","$PSScriptRoot\routes.mjs" -Destination $out -Force
@@ -61,7 +62,11 @@ if ($Fast) {
     Copy-Item -LiteralPath "$PSScriptRoot\skill-library.mjs","$PSScriptRoot\skill-store.mjs" -Destination $out -Force
     Copy-Item -LiteralPath "$PSScriptRoot\memory-model.mjs","$PSScriptRoot\memory-store.mjs" -Destination $out -Force
     Copy-Item -LiteralPath "$PSScriptRoot\inventory.mjs","$PSScriptRoot\inventory-scan.mjs" -Destination $out -Force
-    Copy-Item -LiteralPath "$PSScriptRoot\director.mjs","$PSScriptRoot\signals.mjs","$PSScriptRoot\watch-profiles.mjs" -Destination $out -Force
+    Copy-Item -LiteralPath "$PSScriptRoot\director.mjs","$PSScriptRoot\signals.mjs","$PSScriptRoot\changes.mjs","$PSScriptRoot\watch-profiles.mjs" -Destination $out -Force
+    foreach($part in 'scene','scene-map','scene-render','scene-memory','scene-queue','scene-survey',
+        'scene-adaptive','tooltip-vision','tooltip-ocr','capture-session','insight','intent') {
+        Copy-Item -LiteralPath "$PSScriptRoot\$part.mjs" -Destination $out -Force
+    }
     $adapters=Join-Path $out 'adapters'
     if (!(Test-Path -LiteralPath $adapters)) { New-Item -ItemType Directory -Path $adapters | Out-Null }
     if ((Get-Item -LiteralPath $adapters).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Unexpected adapter link'}

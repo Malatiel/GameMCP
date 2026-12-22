@@ -77,6 +77,7 @@ function Set-MinimalEngine([string]$src) {
         'mod pixel_diff;'
         'mod dhash;'
         'mod limited_ocr;'
+        'mod limited_regions;'
         '#[allow(dead_code)] mod win32;'
     )
     foreach ($symbol in 'compute_change_fraction', 'dhash_from_raw', 'hamming_distance') {
@@ -106,6 +107,7 @@ function Set-MinimalEngine([string]$src) {
         wgc = @('wgc_capture_window')
     }
     if ($PoeReadOnly) { $modules.Remove('mouse') }
+    else { $modules.wgc += @('wgc_survey_frame', 'wgc_survey_close') }
     $declarations = foreach ($module in $modules.Keys) {
         $path = "$src\win32\$module.rs"
         $code = [IO.File]::ReadAllText($path)
@@ -186,6 +188,7 @@ try {
     if ($Minimal) {
         Set-MinimalEngine "$source\src"
         Copy-Item -LiteralPath "$PSScriptRoot\ocr.rs" -Destination "$source\src\limited_ocr.rs" -Force
+        Copy-Item -LiteralPath "$PSScriptRoot\regions.rs" -Destination "$source\src\limited_regions.rs" -Force
         # All of these remain locked for the workspace, outside the selected library build.
         # Normalize the isolated copy. Under Git autocrlf a trailing CR moved
         # with the last dependency would otherwise produce an invalid CR CR LF.

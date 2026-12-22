@@ -7,6 +7,9 @@ import {join} from "node:path";
 const engine=new URL("../out-fast/dist/engine/limited.mjs",import.meta.url).href;
 const processName="GameMCP.Virtual.Director.exe";
 const isolatedProfiles=process.env.GAME_SKILLS==="1";
+const sceneFixture=process.env.GAME_SCENE_FIXTURE==="1";
+const bench=process.env.GAME_SURVEY_FIXTURE==="bench";
+const surveyFixture=bench||isolatedProfiles&&process.env.GAME_SURVEY_FIXTURE==="1";
 registerHooks({
   resolve(spec,ctx,next){
     // The test launches with write access to this temporary directory only.
@@ -28,10 +31,11 @@ registerHooks({
 
 const hwnd=123n,pid=417701,left=101,top=202,width=80,height=64;
 const inventory=isolatedProfiles&&process.env.GAME_INPUT==="1";
-const point=(x,y)=>x===left+16&&y===top+24||inventory&&x===left+12&&(y===top+5||y===top+41);
+const point=(x,y)=>bench?x===left+12&&y>=top+4&&y<=top+60&&(y-top-4)%8===0:
+  x===left+16&&y===top+24||inventory&&x===left+12&&(y===top+5||y===top+41);
 let tab=false,transferred=false;
 const unexpected=()=>{throw Error("Unexpected native call")};
-let moves=0,seenAfterHover=false,clicked=false;
+let moves=0,tooltip=0,seenAfterHover=false,clicked=false;
 export default {
   computeChangeFraction:unexpected,dhashFromRaw:unexpected,hammingDistance:unexpected,
   win32GetForegroundWindow:()=>hwnd,win32EnumTopLevelWindows:()=>[hwnd],
@@ -43,8 +47,11 @@ export default {
   win32GetProcessIdentity:()=>({pid,processName,processStartTimeMs:1}),
   win32GameBuild:()=>"1111222233334444",
   win32LimitedOcr(png){
-    if(!isolatedProfiles)throw Error("Unexpected OCR request");
-    const text=({25:"Storage",26:"Inventory"})[png.readUInt32BE(16)];
+    if(sceneFixture&&!isolatedProfiles){
+      return JSON.stringify({words:[{text:clicked?"Ready":"Play",bbox:{x:12,y:20,width:8,height:8}}]});
+    }
+    if(!isolatedProfiles&&!bench)throw Error("Unexpected OCR request");
+    const text=({25:"Storage",26:"Inventory",27:surveyFixture&&tooltip?"Power: "+tooltip:null})[png.readUInt32BE(16)];
     return JSON.stringify({words:text?[{text,bbox:{x:1,y:1,width:23,height:8}}]:[]});
   },
   win32LimitedReady:()=>"virtual-window",
@@ -58,14 +65,17 @@ export default {
       data[(y*width+x+offset)*4+(clicked?1:0)]=255;
     }
     if(tab)data[(41*width+12)*4+1]=255;
+    if(surveyFixture)data[(21*width+41)*4]=tooltip;
     return {width,height,data};
   },
   win32MoveCursorAbsolute(x,y){
     if(!point(x,y))return {ok:false};
     moves++;
+    tooltip=bench?1+(y-top-4)/8:moves;
     return {ok:true};
   },
   win32LimitedTap(target,processId,action,x,y){
+    if(surveyFixture)throw Error("Survey must never tap");
     if(inventory){
       if(target!==hwnd||processId!==pid||!point(x,y)||transferred)return false;
       if(action==="mouse-left"&&y===top+41){tab=true;return true}

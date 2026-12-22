@@ -6,7 +6,7 @@ import {once} from "node:events";
 import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
-import {openTaskMeter} from "./task-meter.mjs";
+import {openTaskMeter,isObservation,countsVerified} from "./task-meter.mjs";
 
 const object=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 const count=x=>Number.isSafeInteger(x)&&x>=0;
@@ -31,8 +31,7 @@ function request(line,tools){
 }
 
 function account(stats,{name,args},result){
-  if(["game_window","game_view","game_read","game_fast"].includes(name)||
-     name==="game_inventory"&&args.mode==="inspect")stats.observations++;
+  if(isObservation(name,args.mode))stats.observations++;
   if(name==="game_inventory"&&args.mode==="run"&&count(result.items)){
     stats.items+=result.items;
     stats.operations+=result.items;
@@ -42,7 +41,7 @@ function account(stats,{name,args},result){
     stats.operations++;
   }
   if(name==="game_input"&&args.input?.action!=="hover")stats.operations++;
-  if(name==="game_director"&&args.mode==="run"&&count(result.metrics?.verified))
+  if(countsVerified(name,args.mode)&&count(result.metrics?.verified))
     stats.operations+=result.metrics.verified;
 }
 
@@ -63,8 +62,14 @@ async function execute(client,meter,stats,req){
 }
 
 async function run(){
-  const {values}=parseArgs({options:{game:{type:"string"},task:{type:"string"},usage:{type:"boolean"}}});
-  const meter=openTaskMeter(values);
+  const {values}=parseArgs({options:{game:{type:"string"},task:{type:"string"},usage:{type:"boolean"},log:{type:"string"}}});
+  const {game,task,usage,log}=values;
+  if(log!==undefined&&(!usage||!log.trim())){
+    await send({error:"--log requires --usage and a local session log path."});
+    process.exitCode=1;
+    return;
+  }
+  const meter=openTaskMeter({game,task,usage,path:log});
   const env={GAME_EXE:process.env.GAME_EXE??"",GAME_INPUT:process.env.GAME_INPUT==="1"?"1":"0",
     GAME_FAST:"1",GAME_MEMORY:"1",GAME_SKILLS:"1",NODE_OPTIONS:"",NODE_PATH:""};
   for(const name of ["GAME_PATCH","GAME_PROFILE","GAME_ADAPTER"])

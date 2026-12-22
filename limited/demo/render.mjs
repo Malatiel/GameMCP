@@ -130,7 +130,7 @@ function frame(t){
   let s=rect(0,0,W,H,"#080f1c")+
     path("M39 54 L54 35 L65 35 L50 54 L65 73 L54 73 Z","none",0,mint)+
     path("M62 54 L77 35 L88 35 L73 54 L88 73 L77 73 Z","none",0,lilac)+
-    text(104,66,"GameMCP",38,ink,700)+mono(311,62,"v0.1.0-alpha.2",17,muted)+
+    text(104,66,"GameMCP",38,ink,700)+mono(311,62,"v0.2.0-alpha.1",17,muted)+
     mono(887,61,"SYNTHETIC GAME   /   LIBRARY DEMO",18,muted)+
     rect(35,110,658,502,"#111d31",22,"#233552")+(r?routeDiagram(t):ship(t))+
     mono(77,429,"SHIP TELEMETRY",17)+mono(495,429,"PILOT   /   01",16)+telemetry(v);

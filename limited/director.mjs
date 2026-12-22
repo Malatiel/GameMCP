@@ -3,6 +3,7 @@
 import {setTimeout as delay} from "node:timers/promises";
 import {createHash} from "node:crypto";
 import {probeSchema,validateProbes,readSignals} from "./signals.mjs";
+import {readChanges,unchangedFields} from "./changes.mjs";
 import {watchProfile} from "./watch-profiles.mjs";
 
 const ensure=(test,why)=>{if(!test)throw Error(why)};
@@ -27,11 +28,13 @@ export function directorSchemas(z,crop,allowInput){
   }).strict();
   const tasks=z.array(z.object({...trigger,require:tests.optional(),
     steps:z.array(step).min(1).max(8)}).strict()).min(1).max(24);
-  const modes=["sample","watch","start","poll","stop","save","load"];
+  const modes=["sample","changes","watch","start","poll","stop","save","load"];
   if(allowInput)modes.push("run");
   const request=z.object({
     mode:z.enum(modes),language:z.enum(["en-US","ru-RU"]).optional(),name:id.optional(),scheme:id.optional(),
-    probes:probes.optional(),rules:rules.optional(),proof:z.string().regex(/^[a-f0-9]{24}$/).optional(),
+    probes:z.array(probeSchema(z,crop,true)).min(1).max(48).optional(),
+    since:z.string().regex(/^[a-f0-9]{24}$/).optional(),
+    rules:rules.optional(),proof:z.string().regex(/^[a-f0-9]{24}$/).optional(),
     intervalMs:z.number().int().min(80).max(2000).optional(),
     durationMs:z.number().int().min(150).max(30000).optional(),
     ...(allowInput?{tasks:tasks.optional(),viewport:z.object({width:pixel.min(1),height:pixel.min(1)}).strict().optional()}: {})
@@ -77,7 +80,14 @@ function validate({probes,rules,tasks=[]},io){
 export function prepareDirector(arg,io){
   const {mode,probes,rules=[],tasks,viewport,name,scheme,language}=arg;
   ensure(!["stop","poll"].includes(mode),"Control request cannot execute");
+  ensure(mode==="changes"||arg.since===undefined,"since requires changes");
   ensure(mode==="run"?!!tasks&&!!io.send:!tasks&&!viewport,"Input plan requires run and input permission");
+  if(mode==="changes"){
+    ensure(!name&&!scheme&&!arg.proof&&!arg.rules,"Changes does not accept presets or rules");
+    ensure(probes||arg.since,"Supply probes or a changes cursor");
+    if(probes)validateProbes(probes,io.width,io.height,true);
+    return {config:arg};
+  }
   if(mode==="run")ensure(viewport?.width===io.width&&viewport.height===io.height,"Viewport mismatch");
   if(named.has(mode)||name){
     ensure(name&&scheme&&language,"Specify name, scheme and language");
@@ -139,6 +149,7 @@ export async function runDirector(request,io){
   const {mode,probes,rules=[],tasks=[],durationMs=6000,intervalMs=120}=arg;
   const clock=io.now??(()=>performance.now());
   const wait=io.wait??(ms=>delay(ms,undefined,{signal:io.signal}));
+  if(mode==="changes")return readChanges(arg,io,clock,wait);
   const start=clock(),end=start+durationMs;
   const recent=history(arg,io,start);
   const initial=new Map(recent);
@@ -147,6 +158,9 @@ export async function runDirector(request,io){
   const queue=entries.filter(e=>e.plan.steps);
   const elapsed=()=>Math.round(clock()-start);
   const metrics={frames:0,hovers:0,attempts:0,verified:0,preemptions:0};
+  const watch=(mode==="watch"||mode==="start")&&!!io.regionsChanged;
+  if(watch)Object.assign(metrics,{ocrCalls:0,reused:0});
+  let previousFrame;
   const events=[];
   const base={};
   let values={},active,pending,armed,interrupted=false;
@@ -178,7 +192,13 @@ export async function runDirector(request,io){
     const frame=await io.frame();
     io.check();
     ensure(frame.width===io.width&&frame.height===io.height,"Viewport changed");
-    values=await readSignals(probes,frame,io);
+    if(watch){
+      // Reuse is local to this read-only observation. Input always reads anew.
+      const skip=unchangedFields(probes,previousFrame,frame,io,id=>Number.isFinite(values[id]));
+      const fresh=await readSignals(probes,frame,io,{skip,metrics});
+      values={...values,...fresh};
+      previousFrame=frame;
+    }else values=await readSignals(probes,frame,io);
     io.check();
     const now=clock();
     metrics.frames++;

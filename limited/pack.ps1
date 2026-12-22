@@ -56,6 +56,7 @@ foreach($pkg in @('sharp','@img\colour','@img\sharp-win32-x64','semver','detect-
   Copy-Item -LiteralPath "$prod\node_modules\$pkg" -Destination $parent -Recurse -Force
 }
 }
+Copy-Item -LiteralPath "$PSScriptRoot\preview.mjs" -Destination $out -Force
 $bad=Get-ChildItem -LiteralPath $out -Recurse -File | Where-Object { $_.Extension -in @('.ps1','.bat','.cmd','.vbs','.exe') }
 if (Select-String -LiteralPath "$out\dist\engine\limited.mjs" -Quiet -Pattern '^(?!\s*(\*|//)).*(node:child_process|node:http|node:net|node:dns|node:dgram|key_locker|screenshot-cache|win-ocr\.exe|\beval\()') {throw 'Unexpected capabilities in bundle'}
 if ($bad) { throw "Unexpected executable in output: $($bad.Name -join ', ')" }

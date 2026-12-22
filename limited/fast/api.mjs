@@ -1,5 +1,6 @@
 export {watch} from "./observe.mjs";
 export {rankSpark} from "./rank.mjs";
+export {decisionSchema,analyzeDecision} from "./decision.mjs";
 export {readCards} from "./cards.mjs";
 export {discover} from "./layout.mjs";
 export {events} from "./events.mjs";

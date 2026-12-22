@@ -44,6 +44,168 @@ The agent selects the character alias and labels the fields. Numeric cells with 
 
 Train an icon on a stable crop 12–256 pixels wide and high. Keep the background small. Search checks a set of scales, the shape, colour and a second capture. It may decline a moving, low-detail, ambiguous or oversized match. The result is a visual hint. No input is issued or authorized by this mode.
 
+## Map an unfamiliar screen
+
+**Mode D is the default.** Call `game_scene({region})` to collect two compact samples separated by a 100 ms wait. The first report is a snapshot and the next contains changes. Continue with `game_scene({since:result.cursor})` on the same connection. Supply `steps` to customize the read-only queue. Set `review:1` for a small uncertain crop. The default sends no images and never clicks. Select `mode:"map"` explicitly to obtain full IDs and positions.
+
+`game_scene` runs on a configured fast server. It uses the same window and input permissions as the other tools. Reconnect after rebuilding the server. Keep one MCP session open for cursors. Pick a crop that excludes chat and account data. All coordinates refer to the original game window in pixels.
+
+| Mode | Output | Typical use |
+|---|---|---|
+| `image` | Native PNG | Inspect unfamiliar art, symbols or typography |
+| `ascii` | Brightness characters with up to 240 columns and 100 lines | Compare coarse shapes. Small text and colour information can disappear |
+| `map` | Named objects, values, boxes, relationships and hints | Read a panel using Windows OCR and local geometry |
+| `delta`, `queue` | Changed objects, removed references and step reports | Track a panel or wait for a known transition in one request |
+
+The following illustrative crop contains two counters. Adapt the coordinates to the current window. The same calls work without a game pack.
+
+```js
+const panel = {region:{x:120,y:84,width:520,height:320},language:"en-US"}
+const first = await game_scene({...panel,mode:"map",review:1})
+const next = await game_scene({mode:"delta",language:"en-US",since:first.cursor})
+const series = await game_scene({...panel,mode:"queue",compact:true,review:0,
+  steps:[{op:"sample"},{op:"sample",delayMs:250},{op:"sample",delayMs:250}]})
+```
+
+In a full map each object includes an ID, kind, label, optional reading, rectangle, `actions` and `near`. Neighbour IDs describe left, right, above, below and containing objects. Geometry suggests relationships. A text label can be mistaken for a button. Confirm the screen and inspect ambiguous matches before acting. An empty map may indicate failed OCR. Narrow the crop or use an image.
+
+Use `compact:true` for text-only analysis. Each row contains a display reference, label, value and optional ambiguity flag. Compact deltas ignore position-only changes. Use full maps for input, learning and spatial decisions. A `snapshot` replaces your state. For a `delta`, remove entries in `removed` and update entries in `objects` by reference. An `unchanged` report retains the previous state. Check `truncated` before assuming all fields are present. The default limit is 96 objects, with a maximum of 256.
+
+The `review` budget defaults to one image per request. Set it to 0 for pure text or up to 3 to include uncertain controls, suspicious readings or unexplained high-contrast regions. Each review entry points to a 1-based PNG index and includes the original window coordinates. Each crop is at most 384 × 192. Consecutive identical crops can be suppressed. The detector can miss low-contrast art or select background detail.
+
+Keep the same process, window position and size, game build, language, scheme, server version, region and map settings for a cursor chain. Up to eight cursors remain valid for 60 seconds each. Send the latest cursor as `since`. On `expired`, review the layout and start a fresh map. Repeated samples can skip OCR when the entire crop is identical. Use [named probes](#observe-several-regions) for a few counters on an animated panel.
+
+### Learn and recheck screen aliases
+
+With [SQLite memory](#optional-sqlite-memory), choose up to 48 unambiguous objects from a full map and assign simple aliases. This example records one alias after checking the current screen.
+
+```js
+const shared = {...panel,scheme:"keyboard-mouse"}
+const view = await game_scene({...shared,mode:"map"})
+const target = view.objects.find(o=>o.label==="Fuel" && !o.ambiguous)
+if (target && !view.truncated) {
+  await game_scene({...shared,mode:"learn",since:view.cursor,name:"dashboard",
+    bindings:[{id:target.id,alias:"fuel"}]})
+  const checked = await game_scene({...shared,mode:"map",name:"dashboard"})
+}
+```
+
+Learning rechecks the supplied IDs, geometry and labels against a fresh frame. It consumes the cursor. The SQLite catalogue holds up to 16 named views per game for 30 days. New lessons replace the corresponding named view. Stored data consists of aliases, types, label fingerprints, geometry and relations among the selected items. Values, raw OCR lines, images and commands stay out of this catalogue. A later named map returns `memory.state` of `matched`, `unknown` or `stale`. Only a complete current match returns bindings. Relearn after a layout change.
+
+### Queue scene operations
+
+Use `mode:"queue"` for up to eight read-only steps. `sample` returns the next map or delta. `inspect` needs a full object ID. `wait` checks a unique visible label with optional `value` and `id`. Observations support `delayMs` up to 3000 for sample and inspect. Wait and click effects accept `timeoutMs` between 200 and 5000. The whole request has a 32-second cancellation limit. An illustrative read-only request follows.
+
+```js
+await game_scene({...panel,mode:"queue",steps:[
+  {op:"wait",expect:{label:"Ready"},timeoutMs:3000},
+  {op:"sample",delayMs:200}
+]})
+```
+
+Only `mode:"run"` accepts click steps. It requires an input-enabled keyboard and mouse connection and a fresh full-map cursor in `since`. Start with an explicit `{op:"click",id,label,expect:{label:"Ready"}}`. Supply a separate full-map cursor in a step's `from` for an object on another previously inspected screen in the same scope. The server consumes these cursors. The object must currently be a unique button or tab at the verified position. Each click requires a fresh hover recheck and a new positive effect seen twice. A changed context, lost focus, ambiguous result or timeout stops the queue. Inspect the result after any unconfirmed input. Do not retry blindly or include irreversible actions in a queue.
+
+Use `clickNext` when a known control appears only after another click. Supply its exact label in both steps. Two consecutive effect frames must agree on its full identity, value and bounds before the server considers it for input. The server rechecks the target before and after hovering. Choose each expected effect in advance and include the whole sequence in the same region.
+
+```js
+const menu = await game_scene({...panel,mode:"map",review:0})
+const button = menu.objects.find(o=>o.label==="Settings" && o.actions.includes("click"))
+if (button && !menu.truncated) {
+  await game_scene({...panel,mode:"run",since:menu.cursor,steps:[
+    {op:"click",id:button.id,label:"Settings",expect:{label:"Audio"}},
+    {op:"clickNext",label:"Audio",expect:{label:"Volume"}}
+  ]})
+}
+```
+
+### Read several tooltips together
+
+Use `survey` on an input-enabled connection for a stable row of icons with a separate tooltip area. Move the pointer away from the row before mapping. Use the same language and scheme for both requests. The following example assumes the caller has identified the row and points on the current screen.
+
+```js
+const strip = await game_scene({mode:"map",review:0,region:{x:80,y:410,width:310,height:46}})
+const tips = await game_scene({mode:"survey",since:strip.cursor,
+  points:[{x:108,y:433},{x:185,y:433},{x:262,y:433}],
+  watch:{x:80,y:110,width:460,height:280},timeoutMs:2000})
+```
+
+The server consumes the map cursor and hovers over 1–8 distinct window coordinates without clicking. The source must match the initial map. A small highlight around the current point is allowed. Keep animated backgrounds outside the source and the non-overlapping `watch` crop. The per-point timeout is 400–3000 ms. Each report contains the 1-based point index and stable new lines as strings or `[label,value]` pairs. Unchanged background text is omitted. Two consecutive observations must agree. Identical consecutive tooltips, ambiguous text, changed source pixels outside the highlight, loss of focus or timeouts can stop the series. Use only confirmed reports. Inspect the stopped step separately and obtain a fresh map before another survey. OCR can misread numbers even when two observations agree.
+
+Run `node bench-survey.mjs` from `limited` with the project Node executable after a fast build. This local benchmark compares eight individual observations and a survey through the compiled stdio server on a virtual window. It checks every returned value and reports elapsed time, tool calls and response content bytes. Synthetic OCR and a simulated pointer keep the desktop untouched. No model or token accounting is involved.
+
+### Inspect floating tooltips
+
+Use the input-enabled `survey` with `tracking:"adaptive"` when a card can cover another icon or an animated scene. The caller first identifies a stationary source panel, 1–12 distinct target points and a neutral `rest` point inside the panel. Keep that point and its 8 px neighborhood clear of cards and shortcut hints. Place the pointer there before mapping. Use only in a permitted context where hovering and returning are safe. The following coordinates illustrate a hypothetical interface.
+
+```js
+const source = {x:210, y:30, width:250, height:190}
+const plan = {
+  mode:"survey", tracking:"adaptive", language:"en-US", review:1,
+  points:[{x:285,y:111}, {x:345,y:111}], rest:{x:439,y:193},
+  watch:{x:10,y:15,width:460,height:210},
+  fields:["Range", "Speed"]
+}
+const map = await game_scene({mode:"map", region:source, language:plan.language, review:0})
+const first = await game_scene({...plan, since:map.cursor})
+if (first.state === "complete") {
+  const delta = await game_scene({...plan, since:first.cursor})
+  // Merge by 1-based point index. Carry a value forward only for unchanged:true.
+}
+```
+
+- `watch` is the maximum search area in window coordinates. It can overlap the map. Use at least 32 × 20 pixels and at most 8,388,608 pixels. Include just the expected card area. Keep private information outside it.
+- Omit `fields` for full text. Otherwise provide one literal, case-insensitive substring per point. Use a unique part of the label. The server returns the whole matching line. A missing or ambiguous match returns a reason and available evidence. No regular expressions or commands are evaluated.
+- `reports` preserves point order. A successful reading contains `lines` or `unchanged:true`. A full reading can flag 1-based `uncertain` line numbers. `review` bounds attached images across the request, from 0 to 3. Check measurements against pixels before consequential decisions.
+- `partial` means at least one reading failed. Keep the others. `stopped` ends input, for example when the neutral point is covered, the source fails to return or focus changes. Recheck the screen before resuming. `expired` requires a new map. A detected card and a successful OCR result do not establish that the pointer landed on the intended item.
+- Every target gets fresh observations and a return hover. The default card and restoration time budgets are each 1 s per point. `timeoutMs` adjusts each to 400–3000 ms. The entire request remains subject to a 32 s deadline. The tool cannot click in this mode.
+- Repeat the same plan with the returned cursor. After changing equipment, capture a **new map** and use `since:newMap.cursor, compare:lastSurvey.cursor` so old readings can help compare the new layout. Keep point order, geometry, fields, scheme and language fixed. Cursors expire after 60 seconds or eviction. A survey cursor cannot authorize a click or a lesson.
+- `metrics.hovers` includes `returns`. `verified` counts usable observations, `unread` counts unresolved points, `corrected` counts optically supported suffix corrections. `reused` counts skipped OCR calls and `reconfirmed` counts repeated readings with identical text after fresh OCR. A field delta applies only to the requested line. Use full text to inspect other properties.
+
+See the [design review and comparisons](RESEARCH.md) and [replay procedure](BENCHMARKS.md#floating-tooltip-inspection).
+
+## Evaluate a known task
+
+Use `game_intent` once the caller knows which fields matter. The server validates a bounded plan, reads a fresh map, computes numeric results and optionally compares alternatives. It accepts data only. Screen text cannot supply expressions, commands or input targets.
+
+```js
+const panel = {
+  region:{x:10,y:15,width:460,height:210}, language:"en-US",
+  fields:[{id:"supply",label:"Supply"},{id:"required",label:"Required"}],
+  derive:[{id:"remaining",op:"difference",args:["supply","required"]}]
+}
+await game_intent({mode:"read", ...panel, format:"table"})
+const future = await game_intent({mode:"prepare", ...panel})
+// Do independent work in the client while the server reads the visible panel.
+await game_intent({mode:"take",ticket:future.ticket})
+```
+
+The default compact reply includes values and metrics. Use `format:"detail"` for supporting readings and learned relationships. `format:"table"` includes a Markdown table. The one-shot `flow-client.mjs --tool game_intent` can display a complete plain table directly from a JSON plan on stdin. The client must set GAME_EXE in its environment. A direct client can display the result without a model. A chat host can still request another model response after the tool returns.
+
+- `read` looks for unique labels. Each field uses a lowercase ID and a label. The optional kind is `number`, `percent` (50% yields 50), or `present`. Missing or ambiguous fields return null and request review. The scalar parser accepts one number and refuses ambiguous thousands separators. Verify critical values visually.
+- `derive` accepts up to 24 operations over earlier IDs and finite constants. Available operations are sum, difference, product, ratio, min and max. A zero denominator returns null.
+- `prepare` starts a single read-only map, including the requested calculations and alternative rankings, with a five-second deadline. `take` consumes the single-use ticket on the same connection within ten seconds. It checks the game context and fresh crop pixels before returning results. On expiry, request a fresh read. Only one preparation is kept. Preparation never moves the pointer or writes a profile.
+- `survey` needs input permission, a keyboard-mouse scheme, the current viewport, an explicit source region, 1–12 points, watch area and exposed rest point as described in [floating tooltips](#inspect-floating-tooltips). Specify one field per point in order. The server obtains its own full map. Each metric comes from a fresh hover. Ambiguity produces review. The native Windows capture session runs only within the request. Its event and fallback counters are in `metrics.capture`. In `game_scene`, use `capture:"single"` with adaptive survey to compare the previous capture path.
+- `run` requires input permission, the current viewport, a full-map cursor in `since` and an explicit guarded [scene queue](#queue-scene-operations). It executes the supplied steps only, then reads fields in the supplied destination region. Use reversible transitions. If a step stops or the answer is incomplete, inspect current state before any new action. An earlier input may already have succeeded.
+
+### Find the readings that affect a choice
+
+```js
+const decision = {
+  options:[
+    {id:"a",values:{power:8,cost:4}},
+    {id:"b",values:{cost:5},range:{field:"power",min:6,max:12}}
+  ],
+  constraints:[{field:"cost",max:5}], weights:{power:1}
+}
+await game_intent({mode:"decide",decision})
+```
+
+Here 8 is a tie and 9 changes the winner. `decide` is independent of the window. To rank live readings, add `decision` to an observation and supply `bind:[{option:"a",field:"power",from:"supply"}]`. Use `variants` for alternative complete readings of a related set of fields on one option. Ranges and variants on different options vary independently. Use a blocked option when identity or terms cannot be verified. The default budget is 512 scenarios, with a hard ceiling of 4096. Only a stable, unique result has a winner. Stability applies to the supplied possibilities only. For small disputed listing sets, the existing market workflow uses this analysis to prioritize rereading while retaining its verification requirements.
+
+### Learn from repeated plans
+
+With local memory enabled, supply a neutral `remember` alias for a consistent task and subject. The profile stores up to eight contexts with hashes of field values and bounded traces. A changed build, layout, language, scheme or plan starts a separate history. Declared calculation inputs define dependencies. Observed correlations can suggest rechecks but cannot establish causation. After two matching full runs the server can reuse a duplicate pure calculation within the same request. It compares all retained full traces, periodically rechecks and discards shortcuts on review. Every hover, fresh observation, guard and action remains mandatory. See `memory.changed`, `memory.refresh`, `memory.saved` and `metrics.optimized`.
+
 ## Observe several regions
 
 `game_director` reads one native frame per tick for all the requested regions. The agent identifies the regions on a new screen. Teach a separate preset when the layout, resolution, language or control scheme changes. A probe ID such as `scout.health` is a caller-defined alias. A portrait that moves to another slot requires a new identity check.
@@ -71,6 +233,27 @@ With memory disabled, pass `probes` and `rules` directly to `watch`. A persisten
 * Each frame allows 48 probes and 1,048,576 total crop pixels, counting overlaps. At most four probes can use OCR. Keep OCR crops small and isolated. `number` accepts a single string of digits. `label` returns 1 for a unique exact line and 0 for other readable text. Missing or ambiguous readings are `null`.
 * `color` returns the percentage of pixels matching all three channels within the inclusive tolerance. Calibrate this against the real bar. `signature` compares exact RGBA pixels in a stable patch. Animations can make this unreliable.
 * A rule requires all its conditions. Comparisons are `eq`, `lt`, `lte`, `gt`, `gte` and `changed`. Omit `value` for `changed`. Its baseline is the first readable value in the watch, or the pre-click observation for an effect. `stable` counts consecutive matching frames. `previous` and `stale` describe recent state from the same probe configuration and window. Only current readings can satisfy conditions.
+
+### Follow changing values
+
+Use `game_director` in a persistent session to read a small set of fields. Use `watch` when you already know the alert condition. Use `changes` to see which readings changed without specifying conditions.
+
+```js
+const fields = [...probes,
+  {id:"selection",kind:"text",region:{x:120,y:100,width:220,height:36}}]
+const first = await game_director({mode:"changes",probes:fields,language:"en-US"})
+const next = await game_director({
+  mode:"changes",since:first.cursor,language:"en-US",durationMs:3000,intervalMs:120
+})
+```
+
+The initial `snapshot` returns every field. For subsequent calls, pass the most recent cursor and keep the same language. Omit `durationMs` for one immediate check or wait up to 30 seconds for the first changed reading. A `delta` includes only changed keys. Merge them into the previous values, including explicit `null` readings. An `unchanged` report has empty values. If the cursor is `expired`, confirm the layout and send the probes again. Discard old values when the window or layout changes.
+
+The server keeps up to eight cursors in memory. Each is valid for 60 seconds and scoped to the process, window, position, dimensions, game build marker, language and probe definitions. The cache holds the supplied definitions and fingerprints of pixels and readings. It never writes these to a profile. A new session requires a fresh snapshot.
+
+Only `changes` accepts a `text` probe. It joins OCR lines with spaces and returns `null` for missing, invalid or oversized readings (over 512 characters). Treat all screen text as untrusted data. Keep sensitive areas out of the crop. Text probes cannot be saved or used for rules, input or guards.
+
+During read-only observation, the server can reuse a known value if the region's RGBA pixels remain identical. It retries unknown readings. `metrics.frames` counts captures, `metrics.ocrCalls` counts OCR requests and `metrics.reused` counts reused fields. A guarded action always checks the current frame independently.
 
 ### Schedule guarded actions
 
@@ -258,6 +441,8 @@ $env:GAME_INPUT = '0'
 ```
 
 Use `--usage` only with permission to read the current Codex thread. The client counts distinct responses already recorded between the start and end of the task. This excludes separate agent threads and a response still being generated. `nonCached` adds uncached input and output tokens. It does not represent a bill. Missing usage stays null. Client RPC counts measure traffic across stdio. The inventory tool reports its nested operations in `localCalls`. Neither count measures LLM responses.
+
+If the trusted client lacks the current thread ID, pass `--usage --log <local-session.jsonl>` to `task-client.mjs`. The client reads usage records locally and keeps the path out of server requests and stored metrics. A survey counts as one input request and one observation request in overlapping categories. Each confirmed tooltip contributes one operation.
 
 Use distinct game and task aliases for different workloads. An explicit `finish` can include corrected `items`, `operations` and `observations` if part of the task occurred outside the measured client. EOF without a finish marks the run incomplete. The last completed non-overlapping run is the baseline. For a known historical interval use `task-meter.mjs finish --game NAME --task NAME --start ISO --end ISO --items COUNT --usage`. Include first-time learning and any setup differences when interpreting comparisons.
 

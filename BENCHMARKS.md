@@ -2,6 +2,159 @@
 
 The best case for this server is repeated observation of an unchanged crop. For a changing game screen the advantage depends on which regions change, how often the agent needs pixels and how much context the client sends.
 
+## Paired equipment inspection
+
+Two live pairs ran in AB then BA order on the same foreground Russian *Path of Exile 2* client at 3440 × 1440. Each run requested one predefined numeric field from each of nine equipped items. The model thread, warm stdio connection, build, coordinates and neutral pointer position were shared. All four runs returned the same nine values. The test did not cover full item descriptions, discovery of an unknown layout or trading.
+
+A used a `game_scene` map followed by an adaptive survey with `capture:"single"` and returned matching lines. B used a [single intent](GUIDE.md#evaluate-a-known-task) with a fresh map, adaptive hover, Windows Graphics Capture frame events and numeric extraction. Neither used saved readings, learned shortcuts or advance preparation. The comparison measures these changes together.
+
+| Mean per inspection | A | B |
+|---|---:|---:|
+| Through submission of nine values | 13.310 s | 10.027 s |
+| MCP round trips combined | 4.668 s | 1.565 s |
+| MCP requests | 2 | 1 |
+| Model responses | 2 | 2 |
+| Uncached input + output tokens | 235 + 80 | 162 + 80 |
+| Cached input tokens | 450,117 | 450,179 |
+| Tokens including cached input | 450,432 | 450,421 |
+| Serialized tool content | 1,874 bytes | 403 bytes |
+
+| Run | Through submission | MCP time | Uncached input + output | Fields agreed |
+|---|---:|---:|---:|---:|
+| A1 | 14.017 s | 4.711 s | 313 | 9/9 |
+| B1 | 9.681 s | 1.594 s | 242 | 9/9 |
+| B2 | 10.372 s | 1.536 s | 242 | 9/9 |
+| A2 | 12.603 s | 4.624 s | 317 | 9/9 |
+
+The timer ran from a start marker through the first submission of all nine numbers. Setup, foreground activation, calibration, inventory restoration and report writing were excluded. Both A requests already fit into one model response. The second response submitted the values in both arms. Counts use unique Codex usage records with both time boundaries shifted forward 750 ms to include submission and exclude the start marker. A 340 ms shift gave the same counts. Prior conversation history dominates cached input. The change in uncached input plus output cannot be used as a percentage reduction in billing.
+
+An earlier pilot fell back to single captures when a frame timestamp led the system clock. It took 4.703 s in the tools and 12.348 s through submission. After correcting that timing check, both arms were rerun. B received 31 and 30 event frames without fallback. These two pairs describe one setup and are too few to establish a general speedup.
+
+## Floating tooltip inspection
+
+The [adaptive survey](GUIDE.md#inspect-floating-tooltips) was tested on nine equipment slots in *Path of Exile 2* using a Russian client, Windows OCR and a foreground stdio session. The caller knew the coordinates and requested one label per slot. The reference comprised nine visually checked numeric fields including signs and units. There were no purchases, equipment changes or item transfers. See the [design review](RESEARCH.md) for detector and cache limitations.
+
+### Live timings
+
+| Method | Fields matched | Core time | Core MCP requests | Core content bytes | Through answer | Total MCP requests | Model responses | Uncached input + output |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Earlier sequential D | 9/9 | 6.664 s | 30 | 42,546 | 28.028 s | 46 | 3 | 1,331 + 135 |
+| Earlier strict survey with fallback | 9/9 | 7.734 s | 36 | 44,636 | 27.683 s | 52 | 3 | 1,395 + 140 |
+| Adaptive, map and first inspection | 9/9 | 4.729 s | 2 | 1,874 | 12.301 s | 2 | 2 | 403 + 102 |
+| Adaptive, repeat with cursor | 9/9 | 4.475 s | 1 | 575 | 12.134 s | 1 | 2 | 444 + 106 |
+
+These are individual measurements on the same nine slots in the same order. The earlier runs were recorded separately. The scene behind the inventory, labels passed to the reader, model context and timing varied. The strict survey stopped on background motion in all three groups. The sequential fallback supplied its readings. Both earlier runs needed five additional visual reviews. The adaptive runs requested selected rows with automatic review images disabled. The comparison measures this whole workflow change. It cannot isolate the contribution of any one component or establish performance relative to Codex Computer Use.
+
+Core time includes the local client and server. Content bytes count serialized MCP content before client-side formatting. Through-answer time includes model responses between the prepared start and acknowledgement of the readings. It excludes setup, initial positioning, calibration, diagnostics, subsequent reporting and cleanup. Token counts came from unique response records in the local client log. The 100 ms closing allowance counted no response twice across the adaptive pair. Input totals including cached context were 671,678, 676,414, 256,259 and 257,238 respectively. Cache hits were 670,347, 675,019, 255,856 and 256,794. The table excludes those cached tokens. Token counts depend on client formatting and context. They are not a price quote.
+
+Across the reported pair and two additional numeric comparisons, first inspections took 4.729, 4.560 and 4.518 s. Repeats took 4.475, 4.449 and 4.417 s. All three pairs matched the nine requested numbers. The server observed 28 frames per survey and moved the pointer 18 times including nine neutral returns. The new map adds one frame and one OCR call. On each repeat the server avoided one of nine card OCR calls. The other eight cards were read again because their visual checks were inconclusive. Equal text was omitted. A separate string comparison ran one pair and then stopped on an 8/9 match. The per-field failure was not retained for that pass. The numeric runs exposed spelling and case variation in a label even with the correct number. Do not interpret these results as whole-card accuracy.
+
+### Replay with private samples
+
+Run the following command from `limited` after building the fast server. The replay uses native OCR with simulated time, frames and pointer movement. It sends no input to the desktop.
+
+```powershell
+& .\.work\node-v24.24.0-win-x64\node.exe bench-tooltips.mjs .work\my-samples\replay.json
+```
+
+Use your own same-size PNGs in the manifest directory. The placeholder geometry below illustrates a single hover. Coordinates are relative to the supplied frame. Each additional point needs its own reference. Omit all `field` entries to read entire cards. The optional `repeat` overrides the second sequence, which lets a test change a value under the same icon.
+
+```json
+{
+  "language":"en-US",
+  "region":{"x":210,"y":30,"width":250,"height":190},
+  "rest":{"x":439,"y":193},
+  "empty":["neutral.png"],
+  "points":[
+    {"x":285,"y":111,"field":"Range","expected":"23",
+     "frames":["a.png","b.png","c.png"],
+     "repeat":{"expected":"66","frames":["d.png","e.png","f.png"]}}
+  ]
+}
+```
+
+The recorded set included three neutral frames, three per slot and three of an extra nested tooltip. Detection alone selected the intended panel on 90 combinations and returned no panel on nine empty combinations. These reuse 33 images. The nine-slot replay uses 30 images and checks reference substrings. For a sequence with three frames it starts one frame later on the repeat. A negative-control replay substituted the other ring's tooltip for one slot on the repeat without moving its source icon. That substitution tests invalidation in software. It does not represent an in-game equipment change.
+
+| Median of five local process runs | First survey | Repeat survey | First JSON bytes | Repeat JSON bytes | Unchanged points on repeat |
+|---|---:|---:|---:|---:|---:|
+| Full cards | 550.2 ms | 525.8 ms | 6,415 | 5,207 | 2 |
+| Selected fields | 600.4 ms | 526.1 ms | 931 | 478 | 9 |
+| Selected fields with one substitution | 597.1 ms | 551.5 ms | 931 | 527 | 8 |
+
+All 15 replays matched the requested references on both passes. Wall time excludes PNG loading, the initial map and the simulated waits. The returned `metrics.ms` uses the virtual clock. These local runs have no MCP transport, model or token charges. The private images and session logs are excluded from the repository.
+
+The separate historical six-ring comparison skips automatically when its private archive is absent. Its inputs relative to `limited` are `.work/ab-live/results.json`, `.work/paired-flow6/usage.json` and `.work/paired-flow6/replay.json`. With the original files available, rerun it from that directory using `& .\.work\node-v24.24.0-win-x64\node.exe --test benchmark.test.mjs`.
+
+## Four ways to read a game panel
+
+The [scene tool](GUIDE.md#map-an-unfamiliar-screen) was tested on four 834 × 807 crops of a Russian *Path of Exile 2* character panel captured during a live session. Frames 1 and 2 were identical. A scroll changed the visible rows, then frames 3 and 4 were identical. All four modes replayed those same pixels in the same order. No game-specific parser was selected. No local model was used.
+
+The task was to read maximum health, maximum energy shield and mana recovered per second, add the first two numbers and identify repeated frames. A visual reading of the original images supplied the reference. The PNG, compact map and queue returned the correct values and repeat indices. ASCII missed the numeric readings. The test excluded resistances, where OCR misread some percent signs. Agreement between the map and queue alone cannot establish OCR accuracy.
+
+### Local processing
+
+| Mode | Requests | Windows OCR calls | Response bytes | Median for 4 frames | With local stdio |
+|---|---:|---:|---:|---:|---:|
+| A · PNG | 4 | 0 | 2,301,184 | 132.7 ms | 154.7 ms |
+| B · ASCII, 180 columns | 4 | 0 | 63,952 | 13.5 ms | 17.3 ms |
+| C · Compact map | 4 | 4 | 5,950 | 334.0 ms | 362.7 ms |
+| D · Queued snapshots and changes | 1 | 2 | 2,209 | 168.1 ms | 176.2 ms |
+
+The component replay used eight counterbalanced runs after warmup. It decoded PNGs before timing, suppressed automatic review images for the two text modes and counted JSON plus binary PNG bytes before transport encoding. The reconstructed D state matched C on all 32 frame comparisons. A separate check through the compiled MCP server used the same saved pixels in a virtual window with real Windows OCR. It timed four runs after warmup, including local transport. Every payload matched the component replay apart from random cursors and timings. These figures exclude live capture, scrolling, agent work and model latency.
+
+### Model measurements
+
+Each cell below represents one independent Codex task. Four isolated contexts received the same question and replayed the saved responses one packet per step. A fifth model response was needed to answer after four individual packets. Mode D had one packet followed by the answer. Timings cover task start through completion, including tool calls to read the saved reports. They exclude capture and server processing.
+
+| Sequential delivery | Time | Model responses | Input | Cached input | Output | Uncached input + output | All tokens | Numeric result |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| A · PNG | 27.264 s | 5 | 72,760 | 69,474 | 641 | 3,927 | 73,401 | Correct |
+| B · ASCII | 23.393 s | 5 | 91,498 | 80,747 | 609 | 11,360 | 92,107 | Unreadable |
+| C · Compact map | 26.143 s | 5 | 71,258 | 68,213 | 592 | 3,637 | 71,850 | Correct |
+| D · Queue | 10.205 s | 2 | 26,997 | 25,464 | 223 | 1,756 | 27,220 | Correct |
+
+In a second delivery protocol the client handed each isolated context the entire series in one tool result. This controls for the benefit of batching. The PNG trial had fewer cached tokens on the first response. The final-response column compares the step that actually read the observations.
+
+| Whole series at once | Time | Model responses | Uncached input + output | Same metric on final response | All tokens |
+|---|---:|---:|---:|---:|---:|
+| A · PNG | 12.954 s | 2 | 6,451 | 2,511 | 28,527 |
+| B · ASCII | 11.566 s | 2 | 8,494 | 7,947 | 33,958 |
+| C · Compact map | 9.642 s | 2 | 2,833 | 2,284 | 28,297 |
+| D · Queue | 8.940 s | 2 | 1,785 | 1,238 | 27,249 |
+
+Counts are unique model response records in each task interval. All tokens include cached input. The second protocol gave the same three correct numeric answers. ASCII failed to establish all repeats there as well. Model calls depend on the delivery protocol. Service latency, client image handling and prompt caching vary. These small trials do not predict billing, a full game session or the cost of the agent's implementation work.
+
+### Reproduce the component replay
+
+Run from the repository root after building the fast server. Substitute two to eight equal-size local PNGs to evaluate another game. With no arguments for output storage the script prints aggregate numbers only. The optional `--output NAME` writes private reports and PNGs to a new directory under `limited/.work`. Do not publish this directory. The script runs without calling a model.
+
+```powershell
+& .\limited\.work\node-v24.24.0-win-x64\node.exe .\limited\bench-scene.mjs --language ru-RU --runs 8 .\limited\fixtures\desktop-meter\before.png .\limited\fixtures\desktop-meter\before.png .\limited\fixtures\desktop-meter\after.png .\limited\fixtures\desktop-meter\after.png
+```
+
+## Local HUD replay
+
+Run these commands from the repository root after building the fast server. The replay uses synthetic frames and the Windows English OCR engine. It does not open a game.
+
+```powershell
+& .\limited\.work\node-v24.24.0-win-x64\node.exe .\limited\bench-watch.mjs
+& .\limited\.work\node-v24.24.0-win-x64\node.exe --test --test-reporter=spec .\limited\preview.test.mjs
+```
+
+One Windows run gave the following medians over five alternating pairs after warmup.
+
+| Workload | Previous path | Optimized path |
+|---|---:|---:|
+| Process 12 HUD frames with `watch` | 132.42 ms, 36 OCR calls | 22.31 ms, 6 OCR calls |
+| Scale 3440 × 1440 to 1032 × 432 | 234.88 ms | 40.01 ms |
+| Crop 960 × 832 and scale to 480 × 416 | 55.11 ms | 15.41 ms |
+
+Two of the three counters remained static throughout the 1280 × 720 replay. The third changed every three frames. The background moved outside the monitored rectangles. Both watch paths reproduced all 36 readings. The new path compares raw regions with Rust before requesting OCR. The preview test compares decoded RGBA pixels against the old two-pass PNG pipeline.
+
+A separate replay tracked each new reading without a preselected alert. Polling with `sample` took 12 director calls and 5,286 bytes of JSON arguments and reports. Using [`changes`](GUIDE.md#follow-changing-values) took 5 calls and 1,299 bytes for a snapshot, three deltas and a final timeout. Both paths consumed the same 12 frames. With a known condition, a single `watch` request can already wait for an alert.
+
+The frame schedule is simulated. These measurements exclude desktop capture, timer waits, protocol framing, transport, model latency and token usage. Frequently animated fields leave fewer opportunities for reuse.
+
 ## Inventory sorting
 
 [48-second animation](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.mp4) · [PDF slides](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.pdf) · [Editable HTML](benchmarks/inventory.html) · [Aggregate measurements](benchmarks/inventory.json)

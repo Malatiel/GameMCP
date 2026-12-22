@@ -8,6 +8,7 @@ import {readCards} from "./cards.mjs";
 import {reviewMarket,sameListing} from "./market-review.mjs";
 import {scan} from "./scan.mjs";
 import {runFlow} from "../flow.mjs";
+import {analyzeDecision} from "./decision.mjs";
 // Synthetic offers. The gold cap rules out the otherwise affordable pair 3 + 4.
 const build={level:80,dps:10000,ex:6,gold:8500,gemLevel:18,lightShare:1,
   lightFactor:500,coldFactor:300,castFactor:200,critChance:20,critBonus:150,
@@ -34,10 +35,27 @@ const reads = extra=>({
   reread:async(png,item,options)=>({...rows[+item.id-1],top:item.top,bottom:item.bottom,...extra?.(item,png,options)}),
   preview:async(png,item)=>Buffer.from([+item.id,png[0]])
 });
+test("the upgrade choice across 403 scenarios changes at cast 32 regardless of strength",async()=>{
+  const options=[{id:"3",range:{field:"str",min:0,max:12}},{id:"4",range:{field:"cast",min:6,max:36}}];
+  const result=await analyzeDecision({options},([strength,speed])=>{
+    const {best,compared}=rank(rows.map(row=>row.id==="3"?{...row,...strength.values}:
+      row.id==="4"?{...row,...speed.values}:row));
+    assert.equal(compared,20);
+    assert.deepEqual(best.ids,[speed.values.cast>=32?"4":"6"]);
+    return best.ids[0];
+  });
+  assert.equal(result.scenarios,403);
+  assert.deepEqual(result.review,[{id:"4",fields:["cast"],contexts:13,changes:13,thresholds:[32]}]);
+  assert.deepEqual(result.possible,["4","6"]);
+});
 test("recovering omitted cast speed and strength restores both listings and all 20 alternatives",async()=>{
   const pages=observations(),before=rank(pages.flatMap(p=>p.items));
   assert.deepEqual([before.best.ids,before.compared,before.best.gainPct],[["6"],11,25.19]);
-  const r=await reviewMarket(pages,rank,reads());
+  const seen=[];
+  const r=await reviewMarket(pages,rank,reads(item=>{seen.push(item.id)}));
+  assert.deepEqual(r.visual.prioritized,["4"]);
+  assert.equal(seen[0],"4");
+  assert.ok(seen.includes("3"));
   assert.deepEqual([r.ranking.best.ids,r.ranking.compared,r.ranking.best.dps,r.ranking.best.gainPct],[["4"],20,12744,27.44]);
   assert.deepEqual(r.visual.unresolved,[]);
   assert.deepEqual(r.visual.cards.map(c=>c.id).sort(),["3","4","6"]);
@@ -54,6 +72,7 @@ test("a change in listing terms or seller cannot be voted away, even if the pric
     const r=await reviewMarket(pages,rank,reads());
     assert.ok(r.visual.unresolved.includes("4"),JSON.stringify(change));
     assert.ok(!r.items.some(i=>i.id==="4"));
+    assert.equal(r.visual.prioritized,undefined);
   }
 });
 test("ambiguous readings require vision, missing proof and aborts do not silently succeed",async()=>{

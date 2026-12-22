@@ -85,7 +85,7 @@ function scan(frame,previous,base,streak,w,h,threshold,stableFrames,region) {
 
 export async function events({region,after,waitMs=3000,intervalMs=220,stableFrames=2,
   threshold=14,text,language='ru-RU',ignore=[],detail=false,limit},io) {
-  const {width,height,read,sharp,ocr,signal,scope='',store,version,check}=io;
+  const {width,height,read,readRaw,sharp,ocr,signal,scope='',store,version,check}=io;
   const start=performance.now();
   signal?.throwIfAborted();
   integer(waitMs,0,15000,'waitMs');
@@ -117,14 +117,17 @@ export async function events({region,after,waitMs=3000,intervalMs=220,stableFram
   const scale=Math.min(1,Math.sqrt(393216/(region.width*region.height)));
   const w=Math.ceil(region.width*scale),h=Math.ceil(region.height*scale);
   const streak=new Uint8Array(Math.ceil(w/TILE)*Math.ceil(h/TILE));
+  const rgba={width:region.width,height:region.height,channels:4};
   do {
     signal?.throwIfAborted();
-    const png=await read(region);
+    const crop=readRaw?await readRaw(region):await read(region);
     polls++;
     signal?.throwIfAborted();
-    // Apply exclusions before downsampling to avoid bleed. Avoid a full PNG
-    // re-encode on every poll; only a qualifying OCR frame needs that copy.
-    let image=sharp(png).removeAlpha().toColourspace('srgb');
+    if(readRaw&&(!Buffer.isBuffer(crop?.data)||crop.width!==rgba.width||crop.height!==rgba.height||
+        crop.data.length!==rgba.width*rgba.height*4))throw Error('Frame size changed');
+    const original=()=>readRaw?sharp(crop.data,{raw:rgba}):sharp(crop);
+    // Apply exclusions to an RGB copy before downsampling to avoid bleed.
+    let image=original().removeAlpha().toColourspace('srgb');
     if(masks.length) {
       const {data,info}=await image.raw().toBuffer({resolveWithObject:true});
       if(info.width!==region.width||info.height!==region.height)throw Error('Frame size changed');
@@ -136,13 +139,22 @@ export async function events({region,after,waitMs=3000,intervalMs=220,stableFram
     const frame=await image.clone().resize(w,h,{fit:'fill',kernel:'linear'}).raw().toBuffer();
     signal?.throwIfAborted();
     check?.();
+    // Only OCR or layout needs PNG. Preserve alpha on unmasked crops and
+    // recheck the target after encoding, before sending pixels to OCR.
+    const asPng=async()=>{
+      if(!readRaw&&!masks.length)return crop;
+      const png=await (masks.length?image:original()).png().toBuffer();
+      signal?.throwIfAborted();
+      check?.();
+      return png;
+    };
     const finish=async(state,data,extra,source,words)=>{
       if(detail) {
         // Describe the triggering frame, never a later recapture. Masking applies
         // to the OCR and the layout, not just to change detection.
-        const input=source??(masks.length?await image.png().toBuffer():png);
+        const input=source??await asPng();
         const layout=await memory({region,language,limit},{
-          ...io,profiles:masks.length?undefined:io.profiles,read:async()=>input,ocr:async(buf,lang)=>{
+          ...io,profiles:masks.length?undefined:io.profiles,readRaw:undefined,read:async()=>input,ocr:async(buf,lang)=>{
             if(buf===input&&words)return words;
             ocrCalls++;
             return ocr(buf,lang);
@@ -162,7 +174,7 @@ export async function events({region,after,waitMs=3000,intervalMs=220,stableFram
     // and never re-run OCR for an unchanged non-match.
     if(next&&!pending&&differs(frame,rejected,w,0,0,w,h,threshold)) {
       ocrCalls++;
-      const input=masks.length?await image.png().toBuffer():png;
+      const input=await asPng();
       signal?.throwIfAborted();
       const words=await ocr(input,language);
       signal?.throwIfAborted();

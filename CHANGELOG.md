@@ -1,5 +1,27 @@
 # Release notes
 
+## 0.2.0-alpha.1
+
+[Setup and upgrade](README.md#try-it) · [Examples](GUIDE.md#map-an-unfamiliar-screen) · [Paired live measurements](BENCHMARKS.md#paired-equipment-inspection)
+
+### Reading a game interface
+
+- `game_scene` can return images, ASCII, spatial maps or changes. Its default queue samples a region twice and returns a compact text report. Use a full map for positions and a crop to review uncertain symbols.
+- Adaptive tooltip surveys use Windows Graphics Capture frame events during a request and fall back to individual captures when needed. A survey requires opt-in pointer input and explicit targets. It moves the cursor without clicking.
+- `game_director` can track changing values across several regions. The task client records tool timing, response size and optional model usage separately.
+
+### Comparing options
+
+- `game_intent` reads known fields and evaluates calculations in one request. It can show a table, compare alternatives under constraints and identify which uncertain readings could change the winner.
+- A client can prepare one read-only result while it works. Retrieval checks fresh pixels and the game context. The ticket expires after ten seconds.
+- Optional task memory tracks declared dependencies and observed changes. After repeated matching runs, the server can reuse duplicate calculations within a request. Fresh observations and input checks still run.
+
+### Live results and upgrade
+
+In two paired trials on the same nine equipment fields, average time through the answer fell from 13.31 to 10.03 seconds. Uncached input plus output fell from 315 to 242 tokens. Both workflows used two model responses and total tokens including cached input barely changed. These trials compare two paths in the same build on one known layout.
+
+This is a Windows x64 source release. Run the full installer to rebuild native capture support, then reconnect your MCP client. The default connection has game input disabled. See the [security notes](SECURITY.md) before enabling it.
+
 ## 0.1.0-alpha.2
 
 [Inventory sorting animation](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.mp4) · [Measurements and limitations](BENCHMARKS.md#inventory-sorting)

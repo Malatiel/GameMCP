@@ -2,18 +2,19 @@
 const name=/^[a-z][a-z0-9._-]{0,39}$/;
 const integer=(n,max,min=0)=>Number.isInteger(n)&&n>=min&&n<=max;
 
-export function probeSchema(z,crop){
+export function probeSchema(z,crop,allowText=false){
   const base={id:z.string().regex(name),region:crop};
   return z.discriminatedUnion("kind",[
     z.object({...base,kind:z.literal("color"),rgb:z.array(z.number().int().min(0).max(255)).length(3),
       tolerance:z.number().int().min(0).max(100)}).strict(),
     z.object({...base,kind:z.literal("signature")}).strict(),
     z.object({...base,kind:z.literal("number")}).strict(),
+    ...(allowText?[z.object({...base,kind:z.literal("text")}).strict()]:[]),
     z.object({...base,kind:z.literal("label"),text:z.string().max(256).regex(/\S/)}).strict()
   ]);
 }
 
-export function validateProbes(probes,width,height){
+export function validateProbes(probes,width,height,allowText=false){
   if(!integer(width,33554432,1)||!integer(height,33554432,1)||width*height>33554432)
     throw Error("Invalid frame dimensions");
   if(!Array.isArray(probes)||!integer(probes.length,48,1))throw Error("Expected 1–48 probes");
@@ -33,7 +34,7 @@ export function validateProbes(probes,width,height){
     if(p.kind==="color"){
       if(!Array.isArray(p.rgb)||p.rgb.length!==3||!p.rgb.every(v=>integer(v,255))||
         !integer(p.tolerance,100))throw Error("Invalid color probe");
-    }else if(p.kind==="number"||p.kind==="label"){
+    }else if(p.kind==="number"||p.kind==="label"||allowText&&p.kind==="text"){
       if(++ocr>4||pixels>262144)throw Error("OCR probe budget exceeded");
       if(p.kind==="label"&&(typeof p.text!=="string"||p.text.length>256||!p.text.trim()))
         throw Error("Invalid label probe");
@@ -66,6 +67,10 @@ function signature({data,width},r){
 
 function recognize(probe,lines){
   if(!Array.isArray(lines)||!lines.length||lines.some(s=>typeof s!=="string"||!s.trim()))return null;
+  if(probe.kind==="text"){
+    const text=lines.join(" ").replace(/\s+/gu," ").trim();
+    return text.length<=512&&!/\p{C}/u.test(text)?text:null;
+  }
   if(probe.kind==="number"){
     if(lines.length!==1||!/^\d+$/.test(lines[0]))return null;
     const n=Number(lines[0]);
@@ -75,19 +80,27 @@ function recognize(probe,lines){
   return hits>1?null:hits;
 }
 
-export async function readSignals(probes,frame,io){
+export async function readSignals(probes,frame,io,{allowText=false,skip,metrics}={}){
   io.check();
   const {width,height,data}=frame;
-  validateProbes(probes,width,height);
+  validateProbes(probes,width,height,allowText);
   if(!Buffer.isBuffer(data)||data.length!==width*height*4)throw Error("Invalid RGBA frame");
-  const values={};
+  const values={},ocr=new Map();
   for(const p of probes){
+    if(skip?.has(p.id)){
+      if(metrics)metrics.reused++;
+      continue;
+    }
     if(p.kind==="color")values[p.id]=coverage(frame,p);
     else if(p.kind==="signature")values[p.id]=signature(frame,p.region);
     else{
-      const lines=await io.labels(frame,p.region);
-      io.check();
-      values[p.id]=recognize(p,lines);
+      const {x,y,width,height}=p.region,key=[x,y,width,height].join(",");
+      if(!ocr.has(key)){
+        if(metrics)metrics.ocrCalls++;
+        ocr.set(key,await io.labels(frame,p.region));
+        io.check();
+      }
+      values[p.id]=recognize(p,ocr.get(key));
     }
   }
   return values;

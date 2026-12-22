@@ -21,7 +21,8 @@ function fixture(t) {
     const dir=join(root,version);
     mkdirSync(dir);
     const modules={
-      api:'export {watch} from "./observe.mjs"; export {readCards} from "./cards.mjs"; export {rankSpark} from "./rank.mjs"; export {discover} from "./layout.mjs"; export {events} from "./events.mjs"; export {scan} from "./scan.mjs"; export {memory} from "./memory.mjs"; export {recall,binding} from "./knowledge.mjs"; export {reviewMarket,sameListing} from "./market-review.mjs"; export * from "./transfer.mjs"; export * from "./character.mjs"; export * from "./geometry.mjs";',
+      api:'export {watch} from "./observe.mjs"; export {readCards} from "./cards.mjs"; export {rankSpark} from "./rank.mjs"; export {discover} from "./layout.mjs"; export {events} from "./events.mjs"; export {scan} from "./scan.mjs"; export {memory} from "./memory.mjs"; export {recall,binding} from "./knowledge.mjs"; export {reviewMarket,sameListing} from "./market-review.mjs"; export * from "./transfer.mjs"; export * from "./character.mjs"; export * from "./geometry.mjs"; export * from "./decision.mjs";',
+      decision:'export function analyzeDecision(){} export function decisionSchema(){}',
       icons:'export function icon(){}',
       character:'export function character(){} export {icon} from "./icons.mjs";',
       geometry:'export function supportsMarket(){} export function adaptMarket(){} export function anchorTransform(){}',

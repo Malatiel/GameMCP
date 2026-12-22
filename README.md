@@ -2,11 +2,19 @@
 
 Give an AI agent a way to read a Windows game window, remember its interface and react to changes. GameMCP is a local [Model Context Protocol](https://modelcontextprotocol.io/) server. It starts with game input disabled.
 
-**Windows x64** · **stdio** · **0.1.0-alpha.2** · **MIT source** · **No local model required**
+**Windows x64** · **stdio** · **[0.2.0-alpha.1](https://github.com/Malatiel/GameMCP/releases/tag/v0.2.0-alpha.1)** · **MIT source** · **No local model required**
 
 [![GameMCP controlling Space Marines in a Dawn of War IV single-player skirmish. Open the 62-second MP4.](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.jpg)](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4)
 
 [Download the demo · 62 s · 1080p · 65 MB](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4) · [Setup](#try-it) · [Tool examples](GUIDE.md) · [Measurements](BENCHMARKS.md) · [Security](SECURITY.md)
+
+## New in 0.2.0-alpha.1
+
+Use [`game_scene`](GUIDE.md#map-an-unfamiliar-screen) to explore an unfamiliar panel. It can return a map of labels, values and positions, then send only what changed. Once you know the fields you need, [`game_intent`](GUIDE.md#evaluate-a-known-task) can read them, compare options and flag the readings that could change the winner in a single request.
+
+In [two paired live tests](BENCHMARKS.md#paired-equipment-inspection), inspecting nine equipment fields took **10.03 seconds** on average, down from 13.31 seconds. Time inside MCP fell from 4.67 to 1.57 seconds. Both paths used two model responses. These measurements cover a known layout in one game.
+
+Upgrading from 0.1 requires a [full source rebuild](#try-it) for the new native capture code. Reconnect your client to load the new tools. Game input remains off by default.
 
 ## Inventory sorting in 0.1.0-alpha.2
 
@@ -23,6 +31,7 @@ Across two live runs in *Path of Exile 2*, average time per transfer fell from 8
 The agent can start with one scaled preview, identify the relevant regions and ask for small updates. For example, it can monitor a resource counter and a health bar together. A local watch returns when a rule matches or time runs out. The model decides what to do next.
 
 - **Read** text, numbers and coloured bars with Windows OCR and pixel checks. Get a crop for review when recognition is uncertain.
+- **Compare** a known set of fields in [one request](GUIDE.md#evaluate-a-known-task). Evaluate alternatives locally and identify which uncertain readings could change the winner. The [live comparison](BENCHMARKS.md#paired-equipment-inspection) separates time in the tools from time through the model response.
 - **Remember** labels, icons and verified menu transitions per game. Separate layouts by profile and invalidate old observations after an update.
 - **Watch** several regions in a single capture. A bounded watch can run for up to 30 seconds without an LLM call on each frame.
 - **Interact** only when enabled. The agent can request foreground mouse or keyboard input. The director can check a target before a click and look for the expected result afterwards.
@@ -54,7 +63,7 @@ pwsh -NoProfile -File .\limited\install.ps1 -CheckOnly
 pwsh -NoProfile -File .\limited\install.ps1
 ```
 
-You can also extract the [source release](https://github.com/Malatiel/GameMCP/releases/tag/v0.1.0-alpha.2) and run the two PowerShell commands from its root. The prerequisite check covers build tools. Check your Windows OCR languages separately.
+You can also extract the [source release](https://github.com/Malatiel/GameMCP/releases/tag/v0.2.0-alpha.1) and run the two PowerShell commands from its root. The prerequisite check covers build tools. Check your Windows OCR languages separately.
 
 The installer fetches pinned Node.js and Rust tools, resolves locked dependencies and builds locally. It does not configure your MCP client. The first build needs internet access unless you provide a [trusted offline cache](GUIDE.md#install-and-connect). No API key is needed for the build or the synthetic tests.
 
@@ -101,7 +110,9 @@ Check `game_window` with `{}` and `game_fast` with `{"mode":"status"}`. Confirm 
 | `game_window` | Check the selected executable and matching window |
 | `game_view`, `game_read` | Request a scaled preview, precise crop or OCR results |
 | `game_fast` | Find labels, learn icons, track fields and recall a screen |
-| [`game_director`](GUIDE.md#observe-several-regions) | Observe multiple regions, report alerts and optionally run guarded steps |
+| [`game_scene`](GUIDE.md#map-an-unfamiliar-screen) | Read images, ASCII, spatial maps or queued changes. Learn aliases, verify clicks by ID or [inspect floating tooltips](GUIDE.md#inspect-floating-tooltips) and return changed fields |
+| [`game_intent`](GUIDE.md#evaluate-a-known-task) | Read a known set of fields, calculate results, rank alternatives and identify uncertain values worth checking |
+| [`game_director`](GUIDE.md#observe-several-regions) | Observe several regions, [return changed readings](GUIDE.md#follow-changing-values), report alerts and optionally run guarded steps |
 | `game_flow` | Plan a path through previously confirmed screen transitions |
 | [`game_skills`](GUIDE.md#optional-sqlite-memory) | With `-SkillMemory`, suggest observation templates and recall verified routes for this game |
 | [`game_memory`](GUIDE.md#character-and-world-memory) | With `-SkillMemory`, recall a character or scenario, inspect changes and find observations that need another look |

@@ -1,0 +1,83 @@
+import {createHash,randomBytes} from "node:crypto";
+import {readSignals} from "./signals.mjs";
+
+// A watch retains one frame only until the request finishes. Never compare a
+// mutable capture with itself, even when wrapped in a different Buffer view.
+export function unchangedFields(probes,previous,frame,io,known){
+  const skip=new Set(),{width,height,data}=frame;
+  if(!previous||!io.regionsChanged||width>32768||height>32768)return skip;
+  const old=previous.data;
+  if(old.buffer===data.buffer&&old.byteOffset<data.byteOffset+data.length&&
+      data.byteOffset<old.byteOffset+old.length)return skip;
+  const areas=probes.flatMap(({region:r})=>[r.x,r.y,r.width,r.height]);
+  const counts=io.regionsChanged(old,data,width,height,areas,0,true);
+  probes.forEach(({id},i)=>{if(counts[i]===0&&known(id))skip.add(id)});
+  return skip;
+}
+
+const digest=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function pixels({width,data},r){
+  const hash=createHash("sha256");
+  for(let y=r.y;y<r.y+r.height;y++){
+    const start=(y*width+r.x)*4;
+    hash.update(data.subarray(start,start+r.width*4));
+  }
+  return hash.digest("hex");
+}
+
+// Cursors are read-only, scoped to a single live window and probe definition.
+// Keep the caller's probe definitions and digests, never pixels or OCR results.
+export async function readChanges(arg,io,clock,wait){
+  const {since,durationMs=0,intervalMs=120}=arg;
+  const {width,height,scope,patch,origin,changesHistory:cache}=io;
+  const start=clock(),end=start+durationMs;
+  io.check();
+  if(cache)for(const [id,entry] of cache)if(start-entry.at>=60000)cache.delete(id);
+  const match=scope&&since&&cache?.get(since);
+  const probes=arg.probes??match?.probes;
+  const key=digest([scope,patch,origin,width,height,arg.language,probes]);
+  const base=match?.key===key?match.fields:undefined;
+  if(!arg.probes&&!base)return {state:"expired"};
+  const metrics={frames:0,ocrCalls:0,reused:0};
+  let previous,fields=base;
+  const values={};
+  do{
+    io.check();
+    const before=clock(),frame=await io.frame();
+    io.check();
+    if(frame.width!==width||frame.height!==height||!Buffer.isBuffer(frame.data)||
+        frame.data.length!==width*height*4)throw Error("Invalid RGBA frame");
+    const skip=unchangedFields(probes,previous,frame,io,id=>fields[id].known);
+    const next={};
+    for(const {id,region} of probes){
+      const prior=fields?.[id];
+      if(skip.has(id)){next[id]=prior;continue}
+      const hash=pixels(frame,region);
+      if(prior?.known&&hash===prior.hash){
+        skip.add(id);
+        next[id]=prior;
+      }else next[id]={hash};
+    }
+    const fresh=await readSignals(probes,frame,io,{skip,metrics,allowText:true});
+    io.check();
+    metrics.frames++;
+    for(const [id,value] of Object.entries(fresh)){
+      const fingerprint=digest(value);
+      next[id].value=fingerprint;
+      next[id].known=value!==null;
+      if(fingerprint!==base?.[id].value)values[id]=value;
+    }
+    fields=next;
+    previous=frame;
+    if(!base||Object.keys(values).length||clock()>=end)break;
+    await wait(Math.max(1,Math.min(end-clock(),intervalMs-(clock()-before))));
+  }while(clock()<end);
+  io.check();
+  const state=!base?"snapshot":Object.keys(values).length?"delta":"unchanged";
+  const cursor=randomBytes(12).toString("hex");
+  if(scope&&cache){
+    cache.set(cursor,{key,at:clock(),fields,probes});
+    if(cache.size>8)cache.delete(cache.keys().next().value);
+  }
+  return {state,cursor,values,metrics:{...metrics,ms:Math.round(clock()-start)}};
+}

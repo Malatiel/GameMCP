@@ -53,7 +53,7 @@ test("a fresh MCP client starts unconfigured, with scoped read-only and explicit
   const read=status({GAME_EXE:"FlightDeck.exe"});
   assert.equal(read.server.adapter,"flight-deck");
   assert.equal(read.game.input,false);
-  assert.deepEqual(read.tools.toSorted(),["game_director","game_fast","game_flow","game_read","game_view","game_window"]);
+  assert.deepEqual(read.tools.toSorted(),["game_director","game_fast","game_flow","game_intent","game_read","game_scene","game_view","game_window"]);
   const write=status({GAME_EXE:"UninstalledGameMcpTest.exe",GAME_INPUT:"1"});
   assert.ok(write.tools.includes("game_shortcut")&&write.tools.includes("game_input"));
   assert.equal(write.tools.includes("game_rank"),false);

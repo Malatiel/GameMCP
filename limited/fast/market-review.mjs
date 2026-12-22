@@ -1,4 +1,5 @@
 import {retryCard,cardPreview} from "./card-retry.mjs";
+import {analyzeDecision} from "./decision.mjs";
 
 // A crop is evidence for one captured offer. Never take the cheapest price or
 // the union / maximum of stats across different cards.
@@ -39,6 +40,32 @@ function groupsOf(pages){
     else g.accepted=g.source.item;
   }
   return groups;
+}
+
+// A hint for the order of local rereads only. Evaluate small disputes using
+// entire observed cards. Hypothetical results never enter the accepted list.
+async function rereadPriority(groups,rank,io){
+  const all=[...groups.values()];
+  if(all.length>maxReads||all.filter(g=>g.fields.size).length<2)return [];
+  const choices=[],options=[];
+  for(const g of all){
+    if([...g.fields].some(k=>critical.has(k))||
+      g.refs.some(r=>!clean(r.item)||r.item.sellerKey!==g.base.sellerKey))return [];
+    const items=[...new Map(g.refs.map(({item})=>[variant(item),item])).values()];
+    if(g.fields.size&&(items.length<2||items.length>3))return [];
+    // Keep raw text and seller information out of the decision model.
+    options.push({id:String(choices.length),variants:items.map((_,index)=>({index}))});
+    choices.push(items);
+  }
+  let invalid=false;
+  const result=await analyzeDecision({options,maxScenarios:8},async rows=>{
+    io.check?.();
+    const {best,rejected}=await rank(rows.map(({values},i)=>choices[i][values.index]));
+    io.check?.();
+    if(rejected?.invalid||rejected?.conflict)invalid=true;
+    return best?JSON.stringify([best.ids,best.order]):null;
+  });
+  return invalid?[]:result.review.map(r=>all[r.id].id);
 }
 
 // Call only inside one game_flow request. Frame buffers are never written to a
@@ -94,7 +121,11 @@ export async function reviewMarket(pages,rank,io){
     g.source=ref;
   }
   // Leave capacity for leaders even when the list is very noisy.
-  for(const g of groups.values())if(g.fields.size&&retries<maxReads-4)await verify(g);
+  const prioritized=await rereadPriority(groups,rank,io);
+  for(const id of new Set([...prioritized,...groups.keys()])){
+    const g=groups.get(id);
+    if(g.fields.size&&retries<maxReads-4)await verify(g);
+  }
   let ranking,items;
   for(;;){
     items=[...groups.values()].flatMap(g=>g.accepted?[g.accepted]:[]);
@@ -130,6 +161,7 @@ export async function reviewMarket(pages,rank,io){
       blocked:fields.some(k=>critical.has(k)),confirmedByOcr:!!g.accepted&&!!g.checked,values:publicStats(g.accepted??item)});
   }
   const visual={required:priority.length>0,cards,missing,unresolved,retries,
+    ...(prioritized.length?{prioritized}:{}),
     instruction:"Inspect crops in index order. Check names, total cast speed, damage, requirements and footer price. Never infer seller or fee. Do not rank blocked cards. Re-rank corrected stats with game_rank. Report any gaps."};
   return {ranking,visual,images,items};
 }

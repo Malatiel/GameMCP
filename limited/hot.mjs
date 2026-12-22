@@ -7,8 +7,8 @@ import {pathToFileURL} from "node:url";
 
 const require=createRequire(import.meta.url);
 const root=join(import.meta.dirname,"fast");
-const files=["api","layout","events","observe","cards","rank","memory","scan","knowledge","fingerprints","card-retry","market-review","transfer","character","geometry","icons"].map(name=>name+".mjs");
-const required=["watch","rankSpark","discover","events","memory","scan","readCards","recall","reviewMarket","sameListing","binding","transferEvidence","occupied","stable","character","supportsMarket","adaptMarket","anchorTransform","icon"];
+const files=["api","layout","events","observe","cards","rank","memory","scan","knowledge","fingerprints","card-retry","market-review","transfer","character","geometry","icons","decision"].map(name=>name+".mjs");
+const required=["watch","rankSpark","discover","events","memory","scan","readCards","recall","reviewMarket","sameListing","binding","transferEvidence","occupied","stable","character","supportsMarket","adaptMarket","anchorTransform","icon","analyzeDecision","decisionSchema"];
 const builtins=new Set(["node:crypto","node:timers/promises"]);
 let active;
 
