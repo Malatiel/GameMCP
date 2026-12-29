@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {mkdtempSync,readdirSync,rmdirSync,unlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -24,8 +25,42 @@ function setup(t){
   });
   const live={scope:"one",patch:"build",width:800,height:640,language:"ru-RU",scheme:"gamepad"};
   const io={live,read:async()=>Buffer.from("new frame")};
-  return {memory,live,io,advance:ms=>time+=ms,call:(arg,other={})=>memory.request(arg,{...io,...other})};
+  return {memory,store,game,live,io,advance:ms=>time+=ms,call:(arg,other={})=>memory.request(arg,{...io,...other})};
 }
+
+test("malformed persisted observations cannot seed recall, crop checks or a subsequent write",async t=>{
+  const {call,game,store}=setup(t);
+  const hash=createHash("sha256").update(JSON.stringify([game,id])).digest("hex").slice(0,24);
+  await call(initial);
+  const original=store.load(hash).data;
+  for(const change of [
+    {region:{...region,extra:"unexpected"}},
+    {region:null,pixels:undefined},
+    {source:"panel"},
+    {tick:0},
+    {action:"unexpected"}
+  ]){
+    const data=structuredClone(original);
+    Object.assign(data.rows[0],change);
+    if(change.region===null)delete data.rows[0].pixels;
+    const saved=store.commit(hash,store.load(hash).revision,data);
+    assert.ok(saved.ok);
+    let reads=0;
+    await assert.rejects(call(recall),/Invalid local/);
+    await assert.rejects(call({mode:"verify",id,revision:saved.revision,refs:["equipment/main"]},
+      {read:async()=>{reads++;return Buffer.from("new frame")}}),/Invalid local/);
+    await assert.rejects(call({...initial,revision:saved.revision}),/Invalid local/);
+    assert.equal(reads,0);
+    assert.equal(store.load(hash).revision,saved.revision);
+  }
+});
+
+test("a panel missing its game identity cannot leave the subject unreadable",async t=>{
+  const {call,memory}=setup(t),before=await call(initial);
+  const finish=memory.beginPanel(id,"vitals");
+  assert.throws(()=>finish({state:"ready",values:{health:10}}),/Missing game identity/);
+  assert.equal((await call(recall)).revision,before.revision);
+});
 
 test("complete replacements, dependent refresh and no false stability after changing equipment",async t=>{
   const {call}=setup(t);

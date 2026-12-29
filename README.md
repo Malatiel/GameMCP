@@ -2,13 +2,35 @@
 
 Give an AI agent a way to read a Windows game window, remember its interface and react to changes. GameMCP is a local [Model Context Protocol](https://modelcontextprotocol.io/) server. It starts with game input disabled.
 
-**Windows x64** · **stdio** · **[0.2.0-alpha.1](https://github.com/Malatiel/GameMCP/releases/tag/v0.2.0-alpha.1)** · **MIT source** · **No local model required**
+**Windows x64** · **stdio** · **[0.10.0](CHANGELOG.md)** · **MIT source** · **No local model required**
 
 [![GameMCP controlling Space Marines in a Dawn of War IV single-player skirmish. Open the 62-second MP4.](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.jpg)](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4)
 
 [Download the demo · 62 s · 1080p · 65 MB](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4) · [Setup](#try-it) · [Tool examples](GUIDE.md) · [Measurements](BENCHMARKS.md) · [Security](SECURITY.md)
 
-## New in 0.2.0-alpha.1
+## New in 0.10.0
+
+- [Collect HUD changes](GUIDE.md#follow-changing-values) across multiple frames in one request. Set a stability threshold and receive changed fields and numeric differences. You can reuse a reviewed layout.
+- [Choose a guarded action](GUIDE.md#schedule-guarded-actions) from alternatives supplied in the current request. The server checks the choice again after hovering and stops on conflicting evidence. Input is opt-in.
+- [Inspect an inventory](GUIDE.md#review-many-tooltips-in-one-request) while shortcut hints overlap items. The detector separates small help panels from item cards. Ambiguous items stay in place.
+
+On a [synthetic 12-frame replay](BENCHMARKS.md#local-hud-replay), collecting three stable changes took one director call and 672 bytes of JSON. The earlier cursor workflow took five calls and 1,299 bytes. The replay measures the director API. It excludes model calls and desktop capture.
+
+## Inventory and memory
+
+On a known inventory layout, [review a batch](GUIDE.md#review-many-tooltips-in-one-request) in one request. The server remembers verified empty positions, checks hover highlights for multi-cell items and groups eligible sources by destination. Review the groups before sending a separate execution request. You can [resume a partial survey or paused run](GUIDE.md#resume-an-inventory-request) after a fresh screen check. A successful run returns the occupied cells from the verified final frame.
+
+- Use a temporary destination when a tab is full. The item keeps its learned category.
+- [Check the version or cancel work](GUIDE.md#check-or-stop-a-connection) on the current connection. Cancellation also discards pending inventory plans and scene cursors.
+- [Compare tasks](GUIDE.md#measure-a-task) by verified transfers. Reports flag skipped incomplete runs, different workloads and context compaction when recorded.
+
+The [virtual inventory check](BENCHMARKS.md#virtual-inventory-check) uses two MCP calls for a known one-item layout. Real games can need more observations. The live demos below were recorded with earlier versions.
+
+For larger inventories, [review tooltips and run a batch](GUIDE.md#inventory-plans). The server can return unresolved title crops during triage, check spare vacancies under tooltips and leave uncertain highlights untouched. Review the proposed groups before authorizing a run.
+
+Rebuild from the current source, then reconnect your client. The SQLite schema is unchanged. The new comparison history needs fresh observations before it can reuse calculations.
+
+## Interface reading in 0.2.0-alpha.1
 
 Use [`game_scene`](GUIDE.md#map-an-unfamiliar-screen) to explore an unfamiliar panel. It can return a map of labels, values and positions, then send only what changed. Once you know the fields you need, [`game_intent`](GUIDE.md#evaluate-a-known-task) can read them, compare options and flag the readings that could change the winner in a single request.
 
@@ -63,7 +85,7 @@ pwsh -NoProfile -File .\limited\install.ps1 -CheckOnly
 pwsh -NoProfile -File .\limited\install.ps1
 ```
 
-You can also extract the [source release](https://github.com/Malatiel/GameMCP/releases/tag/v0.2.0-alpha.1) and run the two PowerShell commands from its root. The prerequisite check covers build tools. Check your Windows OCR languages separately.
+You can also extract a source archive and run the two PowerShell commands from its root. Check the version in `package.json` before building. The prerequisite check covers build tools. Check your Windows OCR languages separately.
 
 The installer fetches pinned Node.js and Rust tools, resolves locked dependencies and builds locally. It does not configure your MCP client. The first build needs internet access unless you provide a [trusted offline cache](GUIDE.md#install-and-connect). No API key is needed for the build or the synthetic tests.
 
@@ -108,7 +130,7 @@ Check `game_window` with `{}` and `game_fast` with `{"mode":"status"}`. Confirm 
 | Tool | Purpose |
 |---|---|
 | `game_window` | Check the selected executable and matching window |
-| `game_view`, `game_read` | Request a scaled preview, precise crop or OCR results |
+| [`game_view`, `game_read`](GUIDE.md#observe-one-window) | Read several panels from one frame, return only changed crops or find up to eight exact labels |
 | `game_fast` | Find labels, learn icons, track fields and recall a screen |
 | [`game_scene`](GUIDE.md#map-an-unfamiliar-screen) | Read images, ASCII, spatial maps or queued changes. Learn aliases, verify clicks by ID or [inspect floating tooltips](GUIDE.md#inspect-floating-tooltips) and return changed fields |
 | [`game_intent`](GUIDE.md#evaluate-a-known-task) | Read a known set of fields, calculate results, rank alternatives and identify uncertain values worth checking |
@@ -117,7 +139,7 @@ Check `game_window` with `{}` and `game_fast` with `{"mode":"status"}`. Confirm 
 | [`game_skills`](GUIDE.md#optional-sqlite-memory) | With `-SkillMemory`, suggest observation templates and recall verified routes for this game |
 | [`game_memory`](GUIDE.md#character-and-world-memory) | With `-SkillMemory`, recall a character or scenario, inspect changes and find observations that need another look |
 | [`game_inventory`](GUIDE.md#inventory-plans) | With `-SkillMemory`, inspect a grid, recall item categories and plan transfers. Tab selection and execution also require input permission |
-| `game_input` | Send foreground input when explicitly enabled |
+| [`game_input`](GUIDE.md#inspect-the-result-of-one-input) | When explicitly enabled, send one foreground input and optionally inspect a fresh crop in the same call |
 
 See the [guide](GUIDE.md) for request examples, [game packs](limited/adapters/) and limitations of the experimental game-specific tools.
 

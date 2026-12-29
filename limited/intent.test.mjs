@@ -64,7 +64,7 @@ function fixture(t){
     await background;
     return {mode:"take",ticket:result.ticket};
   }
-  return {io,launch,call,prepare};
+  return {io,launch,call,prepare,drop:session.drop};
 }
 
 test("offline decisions do not capture a frame and a fresh table binds computed values",async t=>{
@@ -145,6 +145,63 @@ test("unknown, duplicate and ambiguous readings cannot resolve a decision bindin
   assert.deepEqual(io.sent,[]);
 });
 
+test("malformed numeric fragments never become a bound score",async t=>{
+  const {io,call}=fixture(t);
+  const query={...read,decision,bind:[{...bind[0],from:"power"}]};
+  for(const amount of ["O12","12O","1k","<12","--12","12+","12/","12%%",".12","12."]){
+    io.words=[word("Power: "+amount)];
+    const result=await call(query);
+    assert.equal(result.values.power,null,amount);
+    assert.equal(result.decision.state,"unknown",amount);
+    assert.equal(result.decision.winner,null,amount);
+  }
+  io.words=[word("Power: −12,5 %")];
+  assert.equal((await call(query)).values.power,-12.5);
+});
+
+test("hover readings keep surrounding labels but reject incomplete amounts",async t=>{
+  const {io,call}=fixture(t);
+  const initial=Buffer.from(io.pixels);
+  io.onSend=()=>{
+    if(io.sent.length%2===0){initial.copy(io.pixels);return}
+    for(let y=20;y<60;y++)for(let x=15;x<120;x++){
+      const ink=y>28&&y<48&&x%8<3;
+      io.pixels.writeUInt32LE(ink?0xffeeeeee:0xff080808,4*(y*viewport.width+x));
+    }
+  };
+  const query={...read,mode:"survey",viewport,watch:region,points:[{x:140,y:40}],rest:{x:147,y:75}};
+  for(const [text,expected] of [["Power: 23",23],["+7.5% extra Power",7.5],
+    ["Power: O12",null],["Power: - 12",null],["Power: <12",null],["Power 12k",null]]){
+    io.words=[word(text)];
+    const result=await call(query);
+    assert.equal(result.metrics.verified,1,text);
+    assert.equal(result.values.power,expected,text);
+    assert.equal(result.state,expected===null?"review":"complete");
+  }
+});
+
+test("computed decimals at inclusive decision constraints survive roundoff",async t=>{
+  const {io,call}=fixture(t);
+  io.words=[word("Power: 0.1")];
+  const query={...read,derive:[{id:"total",op:"sum",args:["power",0.2]}],bind,
+    decision:{...decision,options:[decision.options[1]],constraints:[{field:"score",max:0.3}]}};
+  assert.equal((await call(query)).decision.winner,"other");
+  io.words=[word("Power: 0.1001")];
+  assert.equal((await call(query)).decision.state,"none");
+});
+
+test("a different comparison starts independent evidence for the same remembered fields",async t=>{
+  const {call}=fixture(t);
+  const query={...read,fields:[...fields,{id:"duplicate",label:"Power"}],remember:"plan",
+    decision,bind:[{...bind[0],from:"power"}]};
+  await call(query);
+  await call(query);
+  const changed=await call({...query,decision:{...decision,weights:{score:-1}}});
+  assert.equal(changed.decision.winner,"other");
+  assert.deepEqual([changed.memory.checked,changed.memory.reused],[0,0]);
+  assert.equal((await call(query)).memory.reused,1);
+});
+
 test("take checks a fresh frame, compares the exact crop and consumes a ticket once",async t=>{
   const {io,call,prepare}=fixture(t);
   const ticket=await prepare();
@@ -161,6 +218,33 @@ test("take checks a fresh frame, compares the exact crop and consumes a ticket o
   assert.deepEqual(await call(changed),{state:"expired"});
   assert.deepEqual([io.captures,io.reads,io.profiles.read().revision],[4,2,0]);
   assert.deepEqual(io.sent,[]);
+});
+
+test("take rejects a resized capture even if the exact crop still matches",async t=>{
+  const {io,call,prepare}=fixture(t);
+  const ticket=await prepare();
+  const frame=io.frame;
+  io.frame=async()=>{
+    const fresh=await frame();
+    return {...fresh,height:fresh.height-1,data:fresh.data.subarray(0,-4*fresh.width)};
+  };
+  assert.deepEqual(await call(ticket),{state:"expired"});
+  assert.deepEqual(await call(ticket),{state:"expired"});
+  assert.equal(io.captures,2);
+});
+
+test("overdue preparation and cancellation during fresh capture invalidate a ticket",async t=>{
+  const {io,call,prepare,drop}=fixture(t);
+  const ocr=io.ocr;
+  io.ocr=async()=>{await io.wait(5000);return ocr()};
+  const slow=await prepare();
+  assert.deepEqual(await call(slow),{state:"expired"});
+  assert.equal(io.captures,1);
+  io.ocr=ocr;
+  const cancelled=await prepare();
+  io.onCapture=drop;
+  assert.deepEqual(await call(cancelled),{state:"expired"});
+  assert.equal(io.captures,3);
 });
 
 test("replacement, timeout and layout changes expire prepared data, even during final capture",async t=>{

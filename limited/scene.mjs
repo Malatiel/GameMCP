@@ -6,6 +6,8 @@ import {asciiScene,reviewScene} from "./scene-render.mjs";
 import {queueSchema,executeSceneQueue,validateChain} from "./scene-queue.mjs";
 import {surveyScene} from "./scene-survey.mjs";
 import {adaptiveSurvey} from "./scene-adaptive.mjs";
+import {pixels} from "./preview.mjs";
+export {pixels};
 
 const ensure=(test,reason)=>{if(!test)throw Error(reason)};
 const hash=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
@@ -40,20 +42,6 @@ export function sceneSchema(z,crop,allowInput,allowMemory){
   }).strict();
 }
 
-function pixels(frame,r,mask){
-  const h=createHash("sha256");
-  if(!mask&&!r.x&&r.width===frame.width){
-    h.update(frame.data.subarray(4*frame.width*r.y,4*frame.width*(r.y+r.height)));
-  }else for(let y=r.y;y<r.y+r.height;y++){
-    const offset=4*(y*frame.width+r.x);
-    if(mask&&y>=mask.y&&y<mask.y+mask.height){
-      h.update(frame.data.subarray(offset,offset+4*Math.max(0,mask.x-r.x)));
-      h.update(frame.data.subarray(offset+4*Math.min(r.width,mask.x+mask.width-r.x),offset+4*r.width));
-    }else h.update(frame.data.subarray(offset,offset+4*r.width));
-  }
-  return h.digest("hex");
-}
-
 async function decode(png,r,io,limit,metrics){
   let words=[];
   const {sharp,check,live}=io;
@@ -84,9 +72,9 @@ async function decode(png,r,io,limit,metrics){
 export function sceneSession({game,store}={}){
   const memory=store?sceneMemory({game,store}):undefined;
   const cache=new Map();
-  function remember(base,at){
+  function remember(base,at,fullMap=false){
     const cursor=randomBytes(12).toString("hex");
-    cache.set(cursor,{...base,at});
+    cache.set(cursor,{...base,at,fullMap});
     if(cache.size>8)cache.delete(cache.keys().next().value);
     return cursor;
   }
@@ -139,11 +127,11 @@ export function sceneSession({game,store}={}){
       region.x+region.width<=width&&region.y+region.height<=height,"Scene outside window");
     const sources=new Map();
     if(mode==="run"||mode==="learn"){
-      ensure(!compact,"Inspect a full map before learning or input");
+      ensure(!compact&&(mode!=="run"||base.fullMap),"Inspect a full map before learning or input");
       ensure(!base.truncated,"Incomplete source scene");
       if(mode==="run")for(const step of steps)if(step.op==="click"){
         const source=step.from?cache.get(step.from):base;
-        ensure(source?.key===key&&!source.truncated&&source.targets?.has(step.id),
+        ensure(source?.key===key&&source.fullMap&&!source.truncated&&source.targets?.has(step.id),
           "Target absent from the source scene");
         sources.set(step.id,source.targets.get(step.id));
       }
@@ -197,22 +185,40 @@ export function sceneSession({game,store}={}){
       return finish({state:"image",region,images:[png]});
     }
     const images=[];
-    const reuse=mode==="delta"||mode==="queue"&&steps.every(s=>s.op==="sample");
-    const read=async()=>{
+    const lookup=()=>memory.lookup({live,name,region,check});
+    // A blinking indicator can revisit a non-adjacent crop. Keep decoded
+    // objects only within one compact sample queue (at most eight steps).
+    // The cursor never retains these readings, and report() still computes
+    // each delta and any review clips against the immediately preceding step.
+    const samples=mode==="queue"&&compact&&!name&&steps.length>=3&&steps.every(s=>s.op==="sample")
+      ?new Map():undefined;
+    const read=async op=>{
       const view=await capture();
       view.digest=pixels(view.frame,region);
-      if(reuse&&base?.digest===view.digest&&base.count&&!base.truncated&&base.name===name&&base.review===review){
+      const reuse=mode==="delta"||mode==="queue"&&op==="sample";
+      if(reuse&&base?.digest===view.digest&&base.count&&!base.truncated&&base.name===name&&
+        base.review>=review-images.length&&(!name||base.lessonKey&&lookup().key===base.lessonKey)){
         metrics.reused++;
         return {...view,unchanged:true};
       }
-      return Object.assign(view,await decode(await encode(view.frame),region,io,limit,metrics));
+      const previous=samples?.get(view.digest);
+      if(previous){
+        metrics.reused++;
+        return Object.assign(view,previous);
+      }
+      const map=await decode(await encode(view.frame),region,io,limit,metrics);
+      if(map.objects.length&&!map.truncated)samples?.set(view.digest,map);
+      return Object.assign(view,map);
     };
     const report=async view=>{
       if(view.unchanged)return {state:"unchanged"};
       const {objects,truncated,frame,digest}=view;
       const fingerprints=new Map(),targets=new Map(),anchors=new Map(),changed=[];
-      // Short references are display-only. Keep full IDs when prefixes
-      // collide, and never permit a short reference as an action target.
+      const lesson=name&&!truncated?lookup():undefined;
+      const recall=name?(lesson?.match(objects)??{state:"stale"}):undefined;
+      // Short references are display-only. Keep full IDs for alias bindings
+      // and prefix collisions so each reference resolves to the same row.
+      const bound=compact&&recall?.bindings?new Set(recall.bindings.map(b=>b.id)):undefined;
       const counts=new Map();
       if(compact)for(const o of objects){
         const prefix=o.id.slice(1,6);
@@ -220,12 +226,12 @@ export function sceneSession({game,store}={}){
       }
       for(const o of objects){
         const prefix=o.id.slice(1,6);
-        const ref=compact&&counts.get(prefix)===1?parseInt(prefix,16):o.id;
+        const ref=compact&&counts.get(prefix)===1&&!bound?.has(o.id)?parseInt(prefix,16):o.id;
         const d=hash(compact?[o.id,o.kind,o.label,o.value,o.ambiguous]:o);
         fingerprints.set(ref,d);
         if(!compact&&!o.ambiguous&&!truncated){
           anchors.set(o.id,targetKey(o));
-          if(o.actions.includes("click"))targets.set(o.id,{key:anchors.get(o.id),id:o.id,...rect(o)});
+          if(mode==="map"&&o.actions.includes("click"))targets.set(o.id,{key:anchors.get(o.id),id:o.id,...rect(o)});
         }
         if(d!==base?.fingerprints.get(ref))
           changed.push(compact?[ref,o.label,o.value??null,...(o.ambiguous?["ambiguous"]:[])]:o);
@@ -235,10 +241,14 @@ export function sceneSession({game,store}={}){
       if(changed.length||!base)out.objects=changed;
       if(removed.length)out.removed=removed;
       if(truncated)out.truncated=true;
-      if(name)out.memory=truncated?{state:"stale"}:memory.recall({live,name,region,objects,check});
+      if(name){
+        out.memory=recall;
+        if(base&&base.lessonKey!==lesson?.key)out.state="delta";
+      }
       let signatures=[];
-      if(review&&images.length<review){
-        const detail=await reviewScene({frame,region,objects,sharp,limit:review-images.length,previous:base?.signatures});
+      const budget=review-images.length;
+      if(budget){
+        const detail=await reviewScene({frame,region,objects,sharp,limit:budget,previous:base?.signatures});
         check();
         signatures=detail.signatures;
         if(detail.images.length){
@@ -247,8 +257,8 @@ export function sceneSession({game,store}={}){
           if(out.state==="unchanged")out.state="delta";
         }
       }
-      base={key,region,limit,compact,count:objects.length,truncated,digest,fingerprints,targets,anchors,signatures,name,review,
-        fullMap:mode==="map"&&!compact};
+      base={key,region,limit,compact,count:objects.length,truncated,digest,fingerprints,targets,anchors,signatures,
+        name,lessonKey:lesson?.key,review:budget};
       return out;
     };
     if(mode==="learn"){
@@ -268,7 +278,9 @@ export function sceneSession({game,store}={}){
       });
       out=status;
       if(out.state==="stopped"){
-        if(current&&review){
+        // An interrupted queue discards its reports. Drop their images too.
+        if(!current)return finish(out);
+        if(current.objects&&review){
           check();
           // A vanished control has no current box. Use its last verified
           // bounds only to show what occupies that location now.
@@ -289,8 +301,10 @@ export function sceneSession({game,store}={}){
       }
     }else out=await report(await read());
     check();
-    if(base)out.cursor=remember(base,now());
+    // Reusing pixels or inspecting just one object must never mint another
+    // input cursor from the original full map.
+    if(base)out.cursor=remember(base,now(),mode==="map"&&!compact);
     return finish({...out,region,...(images.length?{images}:{})});
   }
-  return {request};
+  return {request,reset:()=>cache.clear()};
 }

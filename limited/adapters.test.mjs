@@ -42,6 +42,22 @@ test("HUD pack checks exact labels, refuses duplicates and falls back outside th
   assert.equal(await observe(a,{...head,language:"ru-RU"},raw,io),"layout");
 });
 
+test("packs require unique executable names and valid UTF-8 labels",t=>{
+  const dir=mkdtempSync(join(tmpdir(),"pack-test-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,"sample.json");
+  const pack={id:"sample",executables:["Sample.exe"],language:"en-US",panels:[{id:"start",label:"Start"}]};
+  const data=Buffer.from(JSON.stringify(pack));
+  writeFileSync(file,Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),data]));
+  assert.equal(adapterFor("SAMPLE.EXE",undefined,dir).id,"sample");
+  assert.equal(adapterFor("Sample.exe.exe",undefined,dir).id,"generic");
+  writeFileSync(file,JSON.stringify({...pack,executables:["Sample.exe","sample.EXE"]}));
+  assert.throws(()=>adapterFor("Sample",undefined,dir),/Invalid game adapter/);
+  data[data.indexOf("Start")]=0xff;
+  writeFileSync(file,data);
+  assert.throws(()=>adapterFor("Sample",undefined,dir),/utf-8/i);
+});
+
 test("a fresh MCP client starts unconfigured, with scoped read-only and explicit input as separate cases",()=>{
   const status=env=>JSON.parse(execFileSync(process.execPath,["flow-client.mjs","--status"],{
     cwd:import.meta.dirname,windowsHide:true,encoding:"utf8",stdio:["ignore","pipe","pipe"],

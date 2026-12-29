@@ -46,7 +46,7 @@ function virtual(){
     if(name==="game_fast"&&arg.mode==="study")return {hash:"study"};
     if(name==="game_read"){
       const text=clicked?teach.steps[0].expect:teach.steps[0].label;
-      return {lines:arg.find&&arg.find!==text?[]:[[80,120,text]]};
+      return {lines:arg.find&&![arg.find].flat().includes(text)?[]:[[80,120,text]]};
     }
     assert.equal(name,"game_input");
     assert.equal(clicked,false);
@@ -209,6 +209,68 @@ test("foreign databases, linked files and tampered route data are rejected",t=>{
   db.close();
   const broken=open();
   assert.throws(()=>planRoute({mode:"plan",language,route},broken),/unavailable/);
+});
+
+test("offline preview uses a read-only connection and refuses empty or altered skill stores",t=>{
+  const {open,close,file}=setup(t),directory=join(file,".."),args={exe:"Simulator.exe"};
+  const io=open(),{game}=io.profiles;
+  assert.equal(planRoute(teach,io).success(45).state,"learned");
+  close(io);
+  const bytes=readFileSync(file);
+  const writer=new DatabaseSync(file);
+  try{
+    writer.exec("BEGIN IMMEDIATE");
+    assert.equal(forgetGame(args,directory).routes,1);
+    writer.exec("ROLLBACK");
+  }finally{writer.close()}
+  const view=openSkillStore(game,{directory,readOnly:true});
+  try{
+    const [row]=view.routes();
+    assert.equal(view.failure({...row,reason:"timeout",ms:50}).ok,false);
+    assert.throws(()=>view.maintenance(),/unavailable/);
+    assert.throws(()=>view.forget(),/unavailable/);
+  }finally{view.close()}
+  assert.deepEqual(readFileSync(file),bytes);
+
+  const edit=new DatabaseSync(file);
+  try{edit.exec("ALTER TABLE edges ADD COLUMN extra TEXT DEFAULT 'private'")}finally{edit.close()}
+  const changed=readFileSync(file);
+  assert.throws(()=>open(),/unavailable/);
+  for(const payload of [changed,""]){
+    writeFileSync(file,payload);
+    for(const apply of [false,true]){
+      assert.throws(()=>forgetGame({...args,apply},directory),/unavailable/);
+      assert.deepEqual(readFileSync(file),Buffer.from(payload));
+    }
+  }
+});
+
+test("an invalid clock cannot expire routes or samples in any profile",t=>{
+  const {open,advance}=setup(t),a=open(),b=open("Other.exe");
+  for(const io of [a,b])assert.equal(planRoute(teach,io).success(45).state,"learned");
+  advance(Infinity);
+  assert.throws(()=>a.skills.maintenance(),/unavailable/);
+  advance(0);
+  for(const io of [a,b]){
+    assert.equal(io.skills.routes().length,1);
+    assert.equal(io.skills.status().recent[0].count,1);
+  }
+});
+
+test("after a clock rollback the preview still counts every route the profile owns",t=>{
+  const {open,close,file,advance}=setup(t),io=open();
+  assert.equal(planRoute(teach,io).success(45).state,"learned");
+  const [{stats,...row}]=io.skills.routes();
+  advance(1);
+  assert.ok(io.skills.save({...row,at:row.at+day},{ms:stats.totalMs,expected:row.proof,scope:scope(io)}).ok);
+  advance(0);
+  assert.equal(io.skills.recall(scope(io),skill).available,0);
+  assert.equal(io.skills.status().active,0);
+  close(io);
+  const directory=join(file,".."),args={exe:"Simulator.exe"};
+  const preview=forgetGame(args,directory);
+  assert.equal(preview.routes,1);
+  assert.equal(forgetGame({...args,apply:true},directory).routes,preview.routes);
 });
 
 test("offline removal previews first and forgets exactly one synthetic profile in both stores",t=>{

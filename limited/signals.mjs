@@ -42,15 +42,27 @@ export function validateProbes(probes,width,height,allowText=false){
   }
 }
 
-function coverage({data,width},{region:r,rgb:[red,green,blue],tolerance}){
-  let hits=0;
+function coverage({data,width},{id,region:r,rgb:[red,green,blue],tolerance},targets){
+  let hits=0,left=r.x+r.width,right=-1,top=r.y+r.height,bottom=-1;
   for(let y=r.y;y<r.y+r.height;y++){
     const start=(y*width+r.x)*4,end=start+r.width*4;
     for(let i=start;i<end;i+=4){
       if(Math.abs(data[i]-red)<=tolerance&&Math.abs(data[i+1]-green)<=tolerance&&
-        Math.abs(data[i+2]-blue)<=tolerance)hits++;
+        Math.abs(data[i+2]-blue)<=tolerance){
+        hits++;
+        if(targets){
+          const x=r.x+(i-start)/4;
+          left=Math.min(left,x);
+          right=Math.max(right,x);
+          top=Math.min(top,y);
+          bottom=y;
+        }
+      }
     }
   }
+  // Keep the observed bounds for this frame only. Text or an icon may
+  // obscure the centre of a button while its coloured outline stays visible.
+  if(targets&&hits)targets.set(id,{x:left,y:top,width:right-left+1,height:bottom-top+1});
   return Math.round(hits*1000/(r.width*r.height))/10;
 }
 
@@ -80,7 +92,7 @@ function recognize(probe,lines){
   return hits>1?null:hits;
 }
 
-export async function readSignals(probes,frame,io,{allowText=false,skip,metrics}={}){
+export async function readSignals(probes,frame,io,{allowText=false,skip,metrics,targets}={}){
   io.check();
   const {width,height,data}=frame;
   validateProbes(probes,width,height,allowText);
@@ -91,7 +103,7 @@ export async function readSignals(probes,frame,io,{allowText=false,skip,metrics}
       if(metrics)metrics.reused++;
       continue;
     }
-    if(p.kind==="color")values[p.id]=coverage(frame,p);
+    if(p.kind==="color")values[p.id]=coverage(frame,p,targets);
     else if(p.kind==="signature")values[p.id]=signature(frame,p.region);
     else{
       const {x,y,width,height}=p.region,key=[x,y,width,height].join(",");
@@ -100,7 +112,10 @@ export async function readSignals(probes,frame,io,{allowText=false,skip,metrics}
         ocr.set(key,await io.labels(frame,p.region));
         io.check();
       }
-      values[p.id]=recognize(p,ocr.get(key));
+      const lines=ocr.get(key);
+      values[p.id]=recognize(p,lines);
+      if(targets&&p.kind==="label"&&values[p.id]===1&&lines.length===1)
+        targets.set(p.id,p.region);
     }
   }
   return values;

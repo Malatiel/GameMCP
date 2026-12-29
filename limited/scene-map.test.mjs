@@ -50,6 +50,19 @@ test("small punctuation and shorter words do not split a shared baseline",()=>{
     ["text","Up to speed",undefined],["stat","Found parts","2"]]);
 });
 
+test("clipped and control-character OCR stays ambiguous in phrases, values and recognized controls",()=>{
+  const {objects}=map([box("button","Start",120,180)],[
+    word("left",97,65),word("edge",142,65),
+    word("Rate",120,110),word("17\u202e",250,110),
+    word("Start\u202e",130,184)
+  ]);
+  assert.deepEqual(objects.map(o=>[o.label,o.value]),[["left edge",undefined],["Rate","17"],["Start",undefined]]);
+  for(const o of objects){
+    assert.equal(o.ambiguous,true,o.label);
+    assert.deepEqual(o.actions,["inspect"]);
+  }
+});
+
 test("stable IDs survive layout movement and numeric changes, ambiguous IDs stay distinct and read-only",()=>{
   const first=map([box("tab","Tune",180,83)],[word("Flux 42",491,80)]);
   const second=map([box("tab","TUNE",330,70)],[word("Flux 192",225,91,110)]);

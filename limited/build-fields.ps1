@@ -61,7 +61,9 @@ if ($Fast) {
     Copy-Item -LiteralPath "$PSScriptRoot\adapters.mjs" -Destination $out -Force
     Copy-Item -LiteralPath "$PSScriptRoot\skill-library.mjs","$PSScriptRoot\skill-store.mjs" -Destination $out -Force
     Copy-Item -LiteralPath "$PSScriptRoot\memory-model.mjs","$PSScriptRoot\memory-store.mjs" -Destination $out -Force
-    Copy-Item -LiteralPath "$PSScriptRoot\inventory.mjs","$PSScriptRoot\inventory-scan.mjs" -Destination $out -Force
+    foreach($part in 'inventory','inventory-scan','inventory-focus','inventory-triage','inventory-rules','inventory-shapes','inventory-highlight','inventory-aim'){
+        Copy-Item -LiteralPath "$PSScriptRoot\$part.mjs" -Destination $out -Force
+    }
     Copy-Item -LiteralPath "$PSScriptRoot\director.mjs","$PSScriptRoot\signals.mjs","$PSScriptRoot\changes.mjs","$PSScriptRoot\watch-profiles.mjs" -Destination $out -Force
     foreach($part in 'scene','scene-map','scene-render','scene-memory','scene-queue','scene-survey',
         'scene-adaptive','tooltip-vision','tooltip-ocr','capture-session','insight','intent') {
@@ -82,6 +84,15 @@ if ($Fast) {
     } finally { Pop-Location }
     $tmp=Join-Path $target "$version.tmp"
     $marker=Join-Path $target 'current.json'
+    # Bind local validation to the entry point, bundle and native binary
+    # actually built. No host paths or profile information in the stamp.
+    $stamp=[ordered]@{
+        version=(Get-Content -LiteralPath "$PSScriptRoot\..\package.json" -Raw | ConvertFrom-Json).version
+        source=(Get-FileHash -LiteralPath "$src\src\limited.ts").Hash.ToLowerInvariant()
+        bundle=(Get-FileHash -LiteralPath "$out\dist\engine\limited.mjs").Hash.ToLowerInvariant()
+        native=(Get-FileHash -LiteralPath $installed).Hash.ToLowerInvariant()
+    }
+    [IO.File]::WriteAllText("$out\dist\build.json",($stamp | ConvertTo-Json -Compress))
     $json=@{version=$version;digest=$digest} | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($tmp,$json)
     [IO.File]::Move($tmp,$marker,$true)

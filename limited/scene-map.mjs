@@ -7,11 +7,13 @@ const right=r=>r.x+r.width,bottom=r=>r.y+r.height;
 const cx=r=>r.x+r.width/2,cy=r=>r.y+r.height/2;
 const clean=s=>typeof s==="string"?s.normalize("NFKC").replace(/[\p{C}\s]+/gu," ").trim():"";
 const lower=s=>s.toLowerCase();
+const clipped=(b,r)=>b.x<r.x||b.y<r.y||right(b)>right(r)||bottom(b)>bottom(r);
 const byPosition=(a,b)=>a.y-b.y||a.x-b.x||a.width-b.width||a.height-b.height||
   (a.label<b.label?-1:a.label>b.label?1:0);
-const bounds=(a,b)=>({x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),
+const merged=(a,b)=>({x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),
   width:Math.max(right(a),right(b))-Math.min(a.x,b.x),
-  height:Math.max(bottom(a),bottom(b))-Math.min(a.y,b.y)});
+  height:Math.max(bottom(a),bottom(b))-Math.min(a.y,b.y),
+  ...(a.ambiguous||b.ambiguous?{ambiguous:true}:{})});
 
 function clip(b,r){
   if(!b||![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)return;
@@ -23,10 +25,17 @@ function clip(b,r){
 // Keep nested text inside panels. Suppress the OCR words that already
 // produced a control or reading, and a field's separate caption to its left.
 function covered(p,known){
-  return known.some(e=>{
-    if(cx(p)<e.x||cx(p)>=right(e)||cy(p)<e.y||cy(p)>=bottom(e))return false;
-    return e.kind!=="panel"||lower(e.label).includes(lower(p.label));
-  });
+  let found=false;
+  for(const e of known){
+    if(cx(p)<e.x||cx(p)>=right(e)||cy(p)<e.y||cy(p)>=bottom(e))continue;
+    if(e.kind==="panel"&&!lower(e.label).includes(lower(p.label)))continue;
+    if(!p.ambiguous)return true;
+    // The layout classifier can already have clipped this word or removed
+    // control characters. Keep that uncertainty on every covering control.
+    e.ambiguous=true;
+    found=true;
+  }
+  return found;
 }
 function caption(p,known){
   return known.some(e=>e.kind==="field"&&right(p)<=e.x&&e.x-right(p)<=6*p.height&&
@@ -68,7 +77,7 @@ function groupWords(tokens,known){
       const prev=phrases.at(-1);
       if(prev&&prev.label.length+1+word.label.length<=160&&
           word.x-right(prev)<=1.1*Math.max(word.height,prev.height)){
-        Object.assign(prev,bounds(prev,word),{label:prev.label+" "+word.label});
+        Object.assign(prev,merged(prev,word),{label:prev.label+" "+word.label});
       }else phrases.push({...word});
     }
     for(let i=0;i<phrases.length;i++){
@@ -83,7 +92,7 @@ function groupWords(tokens,known){
       if(next&&(next.x-right(p)<=10*Math.max(p.height,next.height)||aligned)&&
           /\p{L}/u.test(p.label)&&(/[:=]$/u.test(p.label)||
           (number.test(next.label)&&describe(p).kind==="text"))){
-        result.push({...bounds(p,next),kind:"stat",label:p.label.replace(/\s*[:=]$/u,""),value:next.label});
+        result.push({...merged(p,next),kind:"stat",label:p.label.replace(/\s*[:=]$/u,""),value:next.label});
         i++;
       }else result.push(describe(p));
     }
@@ -130,7 +139,7 @@ export function sceneMap({elements=[],words=[],region:r,limit=96}){
     if(label.length>160){truncated=true;continue}
     const value=Number.isFinite(e.value)?String(e.value):clean(e.value);
     if(value.length>160){truncated=true;continue}
-    const ambiguous=e.ambiguous||/\p{C}/u.test(e.label)||e.x<r.x||e.y<r.y||right(e)>right(r)||bottom(e)>bottom(r);
+    const ambiguous=e.ambiguous||/\p{C}/u.test(e.label)||clipped(e,r);
     known.push({...b,kind:e.kind,label,...(value?{value}:{}),...(ambiguous?{ambiguous:true}:{})});
   }
   for(const w of words.slice(0,2048)){
@@ -138,6 +147,7 @@ export function sceneMap({elements=[],words=[],region:r,limit=96}){
     if(!b||!label||/^[•·|]+$/u.test(label))continue;
     if(label.length>160){truncated=true;continue}
     const p={...b,label};
+    if(/\p{C}/u.test(w.text)||clipped(w.bbox,r))p.ambiguous=true;
     if(!covered(p,known))tokens.push(p);
   }
   const all=[...known.sort(byPosition),...groupWords(tokens,known)];

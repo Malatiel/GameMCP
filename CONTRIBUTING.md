@@ -13,6 +13,8 @@ pwsh -NoProfile -File Test-GameMCP.ps1
 
 Rebuild native changes with the full source installer. Reconnect after schema, pack, launcher or loader changes. Use `-Offline` if the required pinned archives and package caches have already been populated. The full tests use both English and Russian OCR features.
 
+The [release checks](limited/release.test.mjs) compare the installed modules, game packs, native binary and bundle against the current build. Use a clean test checkout if you have private packs in your runtime. The [launcher test](limited/launcher.test.mjs) verifies the MCP handshake and package versions. The [inventory check](BENCHMARKS.md#virtual-inventory-check) uses an isolated virtual window and two paths through the compiled server.
+
 - Add declarative labels under [limited/adapters](limited/adapters/). Keep game-specific policy out of generic recognition. A pack cannot introduce executable code.
 - Register new fast modules in the compiler list, verified loader and loader fixtures. Keep the approved imports narrow.
 - Test exact matches, invalidation, ambiguity and stale observations. Input features need a failure case with **zero actions sent**. Use fake game I/O only at the external boundary.

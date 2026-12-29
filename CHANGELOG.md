@@ -1,5 +1,50 @@
 # Release notes
 
+## 0.10.0
+
+### Observations and guarded actions
+
+- Collect multiple field changes per request with `game_director` in `changes` mode. Filter transient readings, include numeric differences and resume from a cursor. A named layout requires its original proof.
+- Supply up to four conditional choices per task step. Bound the wait for readable evidence, verify the same branch after hover and identify the blocked step on failure. The server never retries an unconfirmed click.
+- Separate shortcut hints from larger tooltip candidates, preserve edge-aligned title previews and report which check prevented a return to the original screen.
+- Rebuild the fast server and reconnect. Existing SQLite profiles keep their schema. The launcher still defaults to read-only access.
+
+### Inventory and measurement
+
+- Check hover footprints across masked tooltips, verify unfamiliar tints against the original item and track independent empty references while a card is visible.
+- Reuse an inventory capture session and exact panel readings within a request. Include unresolved title crops during triage and optionally leave an unverified source in place after a full grid check.
+- Collect multiple native crop hashes in one view. Record newly verified tints, delayed references and deferred transfers in local task reports.
+
+- Inspect full inventories using reviewed, position-specific empty examples. Detect multi-cell hover highlights and hold conflicting observations.
+- Reuse reviewed destinations, return only unresolved crops on request and prepare safe subsets for separate approval.
+- Preserve verified progress across eligible interruptions. Recheck the screen before continuing and confirm delayed or multi-cell transfers without replaying input.
+- Track inventory stops, verification time, resumed work and pixel differences in local task reports.
+
+- Read up to eight panels from one frame and optionally return only changed crops. Request one fresh crop after an authorized input without sending a separate view request.
+- Check exact navigation labels from the same observation when the target and expected effect share a region. Reuse complete OCR results for recurring identical pixels within compact, read-only sample queues.
+- Check pointer readiness before and after movement, including hovers and inventory transfers.
+- Recover long usage intervals with a bounded backwards scan. Record aggregate latency, errors and payload sizes by tool and input action in the local task meter.
+
+## 0.9.0
+
+### Inventory and input
+
+- Request a plan directly from tooltip triage on a known grid. Pass explicit item footprints and use one-time destination overrides for overflow. Unresolved triage can include a single grid preview. A completed run reports the occupied cells in its final verified frame.
+- Preserve exclusions across planning and tab surveys. Check the source, reference cell, exposed panel heading, tab, controls and observed outcome. Reject an expired plan or a changed catalogue before the transfer.
+- Cancel an active workflow with `game_window` and `{"control":"cancel"}`. The JSONL client can send cancellation while waiting for an earlier call. A cancelled navigation attempt no longer counts against a route.
+
+### Observation and memory
+
+- Require an explicit full map before scene clicks. Recheck aliases and reject clipped or ambiguous target readings. The director checks the target and the time available to confirm a command.
+- Invalidate stale prepared results. Preserve exact ordering of large integer scores and flag uncertain numeric readings.
+- Validate local JSON and SQLite records before reuse. Open removal previews read-only. Check the selected executable, runtime permissions and fast module identity. Keep a single verified module set throughout each workflow.
+
+### Measurement and compatibility
+
+- Compare per-item metrics alongside totals. Report context compaction markers separately and leave unreliable deltas blank. See the [synthetic comparison](BENCHMARKS.md#virtual-inventory-check).
+- Rebuild and reconnect. Existing SQLite databases keep their schema. Comparison history uses a new key. Prior task summaries have unknown compaction counts. Strict profile checks can reject malformed data without overwriting it.
+- The default launcher keeps game input disabled. Visual checks cannot guarantee correct item identity or reverse a delivered action. See [limitations](SECURITY.md).
+
 ## 0.2.0-alpha.1
 
 [Setup and upgrade](README.md#try-it) · [Examples](GUIDE.md#map-an-unfamiliar-screen) · [Paired live measurements](BENCHMARKS.md#paired-equipment-inspection)

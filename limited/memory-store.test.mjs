@@ -88,6 +88,17 @@ test("a concurrent writer lock prevents partial updates and leaves the prior rev
   assert.ok(store.commit(subject,first.revision,{score:9}).ok);
 });
 
+test("a writer rechecks snapshot integrity when the body changes without a new revision",t=>{
+  const {open,file}=setup(t),store=open();
+  assert.ok(store.commit(subject,0,{score:4}).ok);
+  const {revision}=store.load(subject);
+  const edit=new DatabaseSync(file);
+  try{edit.exec("UPDATE snapshots SET body='{}'")}finally{edit.close()}
+  assert.deepEqual(store.commit(subject,revision,{score:8}),reason("unavailable"));
+  assert.throws(()=>store.load(subject),/unavailable/);
+  assert.equal(store.status().bytes,2);
+});
+
 test("discard stale profiles after ninety days without expiring newer observations",t=>{
   const {open,advance}=setup(t),a=open(),b=open(other),profile="2".repeat(24);
   for(const store of [a,b])assert.ok(store.commit(subject,0,{gold:4}).ok);

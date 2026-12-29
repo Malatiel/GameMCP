@@ -15,11 +15,12 @@ const unavailable=()=>Error("Local skill database unavailable");
 
 // The host chooses the directory. Reject links and existing SQLite auxiliary
 // files pointing outside it before SQLite has a chance to process a journal.
-function location(directory){
+function location(directory,existing){
   const dir=resolve(directory),file=join(dir,"skills.sqlite");
   if(!lstatSync(dir).isDirectory()||relative(dir,realpathSync.native(dir)))throw unavailable();
   for(const suffix of ["","-journal","-wal","-shm"]){
     const s=lstatSync(file+suffix,{throwIfNoEntry:false});
+    if(!suffix&&existing&&!s?.size)throw unavailable();
     if(s&&(!s.isFile()||s.nlink!==1||s.size>maxBytes||suffix==="-wal"||suffix==="-shm"))throw unavailable();
   }
   return file;
@@ -35,33 +36,38 @@ function transaction(db,work){
     throw error;
   }
 }
-function init(db){
-  db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON");
-  const {page_size:size}=db.prepare("PRAGMA page_size").get();
-  db.exec("PRAGMA max_page_count="+Math.floor(maxBytes/size));
-  transaction(db,()=>{
+// Keep the original schema text, including whitespace, to recognize existing
+// databases and reject added columns or changed constraints before any writes.
+const definitions=[
+  "CREATE TABLE edges (game TEXT, id TEXT, scope TEXT NOT NULL, proof TEXT NOT NULL, "+
+  " skill TEXT, verified INTEGER NOT NULL, body TEXT NOT NULL CHECK(length(body)<=16384), "+
+  " attempts INTEGER NOT NULL, successes INTEGER NOT NULL, totalMs INTEGER NOT NULL, "+
+  " consecutiveFailures INTEGER NOT NULL, lastFailure TEXT, PRIMARY KEY(game,id)) STRICT, WITHOUT ROWID",
+  "CREATE INDEX by_scope ON edges(game,scope,verified)",
+  "CREATE INDEX by_age ON edges(verified)",
+  "CREATE TABLE recent (seq INTEGER PRIMARY KEY, game TEXT NOT NULL, id TEXT NOT NULL, "+
+  " at INTEGER NOT NULL, ms INTEGER NOT NULL, outcome TEXT NOT NULL, "+
+  " FOREIGN KEY(game,id) REFERENCES edges(game,id) ON DELETE CASCADE) STRICT",
+  "CREATE INDEX by_game ON recent(game,seq)"
+];
+function init(db,readOnly,existing){
+  db.exec("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON");
+  function verify(){
     const version=db.prepare("PRAGMA user_version").get().user_version;
     const owner=db.prepare("PRAGMA application_id").get().application_id;
     if(version===schema&&owner===application){
-      if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')").get())throw unavailable();
+      const rows=db.prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 6").all();
+      if(rows.length!==definitions.length||!definitions.every(sql=>rows.some(r=>r.sql===sql)))throw unavailable();
       return;
     }
     // Never migrate, clear or adopt another database.
-    if(version||owner||db.prepare("SELECT 1 FROM sqlite_schema").get())throw unavailable();
-    db.exec([
-      "CREATE TABLE edges (game TEXT, id TEXT, scope TEXT NOT NULL, proof TEXT NOT NULL,",
-      " skill TEXT, verified INTEGER NOT NULL, body TEXT NOT NULL CHECK(length(body)<=16384),",
-      " attempts INTEGER NOT NULL, successes INTEGER NOT NULL, totalMs INTEGER NOT NULL,",
-      " consecutiveFailures INTEGER NOT NULL, lastFailure TEXT, PRIMARY KEY(game,id)) STRICT, WITHOUT ROWID;",
-      "CREATE INDEX by_scope ON edges(game,scope,verified);",
-      "CREATE INDEX by_age ON edges(verified);",
-      "CREATE TABLE recent (seq INTEGER PRIMARY KEY, game TEXT NOT NULL, id TEXT NOT NULL,",
-      " at INTEGER NOT NULL, ms INTEGER NOT NULL, outcome TEXT NOT NULL,",
-      " FOREIGN KEY(game,id) REFERENCES edges(game,id) ON DELETE CASCADE) STRICT;",
-      "CREATE INDEX by_game ON recent(game,seq);",
-      "PRAGMA application_id="+application+"; PRAGMA user_version="+schema
-    ].join(" "));
-  });
+    if(existing||version||owner||db.prepare("SELECT 1 FROM sqlite_schema").get())throw unavailable();
+    db.exec(definitions.join(";")+";PRAGMA application_id="+application+";PRAGMA user_version="+schema);
+  }
+  if(readOnly)return verify();
+  const {page_size:size}=db.prepare("PRAGMA page_size").get();
+  db.exec("PRAGMA max_page_count="+Math.floor(maxBytes/size));
+  transaction(db,verify);
 }
 function unpack(record){
   const {game,id,scope,proof,verified,skill,body,...stats}=record;
@@ -75,23 +81,30 @@ function unpack(record){
   return {...row,stats};
 }
 
-export function openSkillStore(game,{directory=join(import.meta.dirname,"profiles"),clock=Date.now}={}){
-  if(typeof game!=="string"||!/^[a-f0-9]{64}$/.test(game))throw unavailable();
+export function openSkillStore(game,{directory=join(import.meta.dirname,"profiles"),clock=Date.now,
+                                     readOnly=false,existing=false}={}){
+  if(typeof game!=="string"||!/^[a-f0-9]{64}$/.test(game)||typeof clock!=="function"||
+    typeof readOnly!=="boolean"||typeof existing!=="boolean")throw unavailable();
   let db;
   try{
-    db=new DatabaseSync(location(directory),{timeout:250,allowExtension:false,defensive:true});
-    init(db);
+    db=new DatabaseSync(location(directory,existing||readOnly),{timeout:250,allowExtension:false,defensive:true,readOnly});
+    init(db,readOnly,existing||readOnly);
   }catch{
     db?.close();
     throw unavailable();
   }
   const statements=new Map();
+  function timestamp(){
+    const now=clock();
+    if(!Number.isSafeInteger(now)||now<0)throw unavailable();
+    return now;
+  }
   function sql(query){
     if(!statements.has(query))statements.set(query,db.prepare(query));
     return statements.get(query);
   }
   function select(scope,skill,id){
-    const now=clock();
+    const now=timestamp();
     if(scope!==undefined&&!token(scope)||skill!==undefined&&!skillNames.includes(skill)||
       id!==undefined&&!token(id))throw unavailable();
     const params=[game,now-30*day,now];
@@ -108,10 +121,11 @@ export function openSkillStore(game,{directory=join(import.meta.dirname,"profile
     sql("DELETE FROM recent WHERE game=? AND seq IN (SELECT seq FROM recent WHERE game=? ORDER BY seq DESC LIMIT -1 OFFSET 256)").run(game,game);
   }
   function write(work){
+    if(readOnly)return {ok:false};
     try{return transaction(db,work)}catch{return {ok:false}}
   }
   function save(row,{expected,ms,scope,skill}={}){
-    const now=clock();
+    const now=timestamp();
     if(!validSkillRoute(row)||!token(scope)||!duration(ms)||row.at>now||row.at<=now-30*day||
       (expected!==null&&!token(expected))||(skill!==undefined&&(!skillNames.includes(skill)||!row.edge)))
       return {ok:false};
@@ -139,7 +153,7 @@ export function openSkillStore(game,{directory=join(import.meta.dirname,"profile
   function failure({id,proof,ms,reason}={}){
     if(!token(id)||!token(proof)||!duration(ms)||!reasons.includes(reason))return {ok:false};
     return write(()=>{
-      const now=clock();
+      const now=timestamp();
       const {changes}=sql("UPDATE edges SET attempts=attempts+1,totalMs=totalMs+?,"+
         "consecutiveFailures=consecutiveFailures+1,lastFailure=? "+
         "WHERE game=? AND id=? AND proof=? AND verified>? AND verified<=?")
@@ -150,7 +164,7 @@ export function openSkillStore(game,{directory=join(import.meta.dirname,"profile
     });
   }
   function suggest(args){
-    const now=clock();
+    const now=timestamp();
     const history=sql("SELECT skill,COUNT(DISTINCT game) AS games,SUM(attempts) AS attempts,"+
       "SUM(successes) AS successes FROM edges WHERE skill IS NOT NULL AND verified>? AND verified<=? "+
       "GROUP BY skill LIMIT 7").all(now-90*day,now);
@@ -164,17 +178,20 @@ export function openSkillStore(game,{directory=join(import.meta.dirname,"profile
     }))};
   }
   function status(){
-    const now=clock();
-    const counts=sql("SELECT COUNT(*) AS stored,COUNT(*) FILTER(WHERE verified>? AND consecutiveFailures<3) AS active,"+
-      "COUNT(*) FILTER(WHERE verified<=?) AS archived,COUNT(*) FILTER(WHERE consecutiveFailures>=3 AND verified>?) AS quarantined "+
-      "FROM edges WHERE game=? AND verified<=?").get(now-30*day,now-30*day,now-30*day,game,now);
+    const now=timestamp();
+    // The offline removal preview needs all rows, even after a clock rollback.
+    const counts=sql("SELECT COUNT(*) AS stored,COUNT(*) FILTER(WHERE inWindow AND consecutiveFailures<3) AS active,"+
+      "COUNT(*) FILTER(WHERE NOT inWindow) AS archived,COUNT(*) FILTER(WHERE inWindow AND consecutiveFailures>=3) AS quarantined "+
+      "FROM (SELECT consecutiveFailures,verified>? AND verified<=? AS inWindow FROM edges WHERE game=?)")
+      .get(now-30*day,now,game);
     const recent=sql("SELECT outcome, COUNT(*) AS count, ROUND(AVG(ms)) AS meanMs FROM recent "+
       "WHERE game=? AND at>? AND at<=? GROUP BY outcome LIMIT 6").all(game,now-7*day,now);
     if(recent.some(r=>r.outcome!=="ok"&&!reasons.includes(r.outcome)))throw unavailable();
     return {storage:"sqlite",...counts,recent,reuseDays:30,retentionDays:90};
   }
   function maintenance(){
-    const now=clock();
+    if(readOnly)throw unavailable();
+    const now=timestamp();
     return transaction(db,()=>{
       const samples=sql("DELETE FROM recent WHERE at<=?").run(now-7*day).changes;
       const routes=sql("DELETE FROM edges WHERE verified<=?").run(now-90*day).changes;
@@ -182,6 +199,7 @@ export function openSkillStore(game,{directory=join(import.meta.dirname,"profile
     });
   }
   function forget(){
+    if(readOnly)throw unavailable();
     return transaction(db,()=>sql("DELETE FROM edges WHERE game=?").run(game).changes);
   }
   return Object.freeze({routes:(scope,id)=>select(scope,undefined,id),save,failure,suggest,recall,status,maintenance,forget,

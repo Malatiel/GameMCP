@@ -24,9 +24,9 @@ const scalar=v=>typeof v==="boolean"||Number.isFinite(v)&&Math.abs(v)<1e15||
   typeof v==="string"&&v.length>0&&v.length<=160&&v.trim()===v&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(v);
 const values=v=>plain(v)&&Object.keys(v).length>0&&Object.keys(v).length<=32&&
   Object.entries(v).every(([k,n])=>slug(k)&&scalar(n));
-const area=r=>plain(r)&&[r.x,r.y,r.width,r.height].every(n=>integer(n)&&n<=32767)&&
+const area=r=>plain(r)&&Object.keys(r).length===4&&[r.x,r.y,r.width,r.height].every(n=>integer(n)&&n<=32767)&&
   r.width*r.height>0&&r.width*r.height<=524288;
-const source=s=>["agent","historical","panel","mixed"].includes(s);
+const source=r=>r.source==="agent"||(r.kind==="panel"?["panel","mixed"].includes(r.source):r.source==="historical");
 const reason=s=>["changed","uncertain","invalidated","loadout"].includes(s);
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 function ensure(v,message="Invalid local observation"){
@@ -69,19 +69,23 @@ function checkGrid(rows){
 function decode(data){
   const s=data??{schema:1,tick:0,rows:[],events:[]};
   ensure(plain(s)&&s.schema===1&&integer(s.tick)&&Array.isArray(s.rows)&&s.rows.length<=256&&
-    Array.isArray(s.events)&&s.events.length<=128,"Invalid local memory");
+    Array.isArray(s.events)&&s.events.length<=128&&
+    Object.keys(s).every(k=>["schema","tick","reset","rows","events"].includes(k)),"Invalid local memory");
   const rows=new Map();
   for(const r of s.rows){
     ensure(plain(r)&&kind(r.kind)&&slug(r.key)&&!rows.has(ref(r))&&
-      values(r.values)&&source(r.source)&&integer(r.at)&&integer(r.tick)&&r.tick<=s.tick&&
+      values(r.values)&&source(r)&&integer(r.at)&&integer(r.tick)&&r.tick>0&&r.tick<=s.tick&&
       token(r.patch)&&token(r.session)&&token(r.layout)&&unique(r.dependsOn,32,reference)&&
       (!Object.hasOwn(r,"problem")||reason(r.problem))&&
-      (r.region?area(r.region)&&token(r.pixels):r.pixels===undefined));
+      (r.region===undefined?r.pixels===undefined:
+        r.kind!=="panel"&&r.source!=="historical"&&area(r.region)&&token(r.pixels))&&
+      Object.keys(r).every(k=>["kind","key","values","source","at","tick","patch","session","layout",
+        "dependsOn","problem","region","pixels"].includes(k)));
     rows.set(ref(r),r);
   }
   checkGrid(rows);
   for(const e of s.events){
-    ensure(plain(e)&&kind(e.kind)&&slug(e.key)&&source(e.source)&&integer(e.at)&&integer(e.tick)&&
+    ensure(plain(e)&&kind(e.kind)&&slug(e.key)&&source(e)&&integer(e.at)&&integer(e.tick)&&e.tick>0&&
       e.tick<=s.tick&&["create","update","recheck","invalidate"].includes(e.op)&&
       (e.before===undefined||values(e.before))&&(e.after===undefined||values(e.after))&&
       (e.reason===undefined||reason(e.reason))&&
@@ -95,7 +99,8 @@ function context(live){
   if(!live)return null;
   const {patch,scope,width,height,language,scheme}=live;
   ensure(typeof patch==="string"&&patch&&typeof scope==="string"&&scope&&
-    integer(width)&&integer(height)&&width&&height,"Missing game identity");
+    integer(width)&&integer(height)&&width&&height&&["ru-RU","en-US"].includes(language)&&
+    slug(scheme)&&/^(keyboard-mouse|gamepad)(?:\.[a-z0-9_-]+)*$/.test(scheme),"Missing game identity");
   return {patch:digest(patch),session:digest(scope),layout:digest(JSON.stringify([width,height,language,scheme]))};
 }
 function freshness(rows,ctx,now){
@@ -161,6 +166,7 @@ export function gameMemory(store,game,clock=Date.now){
 
   function update(s,changes,now){
     const {hash,revision,rows}=s,tick=s.tick+1,events=[],changed=[];
+    ensure(integer(now)&&integer(tick),"Invalid local memory");
     // Apply dependencies first, even if a single request supplies them last.
     const pending=new Map(changes.map(r=>[ref(r),r]));
     const ordered=checkGrid(new Map([...rows,...pending]));
@@ -291,6 +297,7 @@ export function gameMemory(store,game,clock=Date.now){
     ensure(slug(key));
     return (report,live)=>{
       const ctx=context(live),now=clock(),prev=s.rows.get("panel/"+key);
+      ensure(ctx,"Missing game identity");
       if(!["ready","unchanged","delta"].includes(report.state)||!values(report.values)){
         if(!prev)return {state:"unknown"};
         return update(s,[{...prev,problem:"uncertain"}],now);

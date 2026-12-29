@@ -7,7 +7,7 @@ import {
   rmSync,symlinkSync,utimesSync,writeFileSync
 } from "node:fs";
 import {dirname,join,resolve} from "node:path";
-import {openProfiles} from "./profile-store.mjs";
+import {openProfiles,plainJsonObject} from "./profile-store.mjs";
 
 const run=promisify(execFile);
 const work=resolve(import.meta.dirname,".work");
@@ -100,6 +100,42 @@ test("refuses unserializable or oversized data and leaves a concurrent writer al
   assert.ok(!refused.ok&&refused.warning);
   assert.equal(readFileSync(pending,"utf8"),"writer");
   assert.deepEqual(store.read(),{revision:rev.revision,data});
+});
+
+test("commits reject serialization hooks and silently discarded fields before touching the profile",t=>{
+  const {store,path}=fixture(t);
+  const saved=store.commit("",{n:1});
+  assert.ok(saved.ok);
+  const original=readFileSync(path);
+  let invoked=false;
+  const hook=()=>{invoked=true;return {}};
+  const invalid=[
+    {get field(){return hook()}},{nested:{toJSON:hook}},{nested:new Proxy({},{ownKeys:hook})},
+    {nested:new Date(0)},{[Symbol()]:1},Object.defineProperty({},"hidden",{value:1}),
+    {list:Object.assign([1],{extra:true})},{list:new Array(2)}
+  ];
+  for(const entry of invalid)assert.equal(store.commit(saved.revision,entry).ok,false);
+  assert.equal(invoked,false);
+  assert.deepEqual(readFileSync(path),original);
+});
+
+test("the byte limit includes the envelope and bounds repeated references before serialization",t=>{
+  const {store,path}=fixture(t);
+  const first=store.commit("",{label:""});
+  assert.ok(first.ok);
+  const free=2*1024*1024-lstatSync(path).size;
+  const label="Я".repeat(Math.floor(free/2))+"x".repeat(free%2);
+  const full=store.commit(first.revision,{label});
+  assert.ok(full.ok);
+  assert.equal(lstatSync(path).size,2*1024*1024);
+  assert.equal(store.commit(full.revision,{label:label+"x"}).ok,false);
+  let shared={sample:"x".repeat(4096)};
+  for(let i=0;i<10;i++)shared={a:shared,b:shared};
+  const budget={left:2*1024*1024};
+  assert.equal(plainJsonObject(shared,budget),false);
+  assert.ok(budget.left<0);
+  assert.equal(store.commit(full.revision,shared).ok,false);
+  assert.deepEqual(store.read(),{revision:full.revision,data:{label}});
 });
 
 test("missing and linked directories and files cannot redirect the store",t=>{

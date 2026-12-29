@@ -1,5 +1,6 @@
 import {createHash,randomBytes} from "node:crypto";
 import {readSignals} from "./signals.mjs";
+import {pixels} from "./preview.mjs";
 
 // A watch retains one frame only until the request finishes. Never compare a
 // mutable capture with itself, even when wrapped in a different Buffer view.
@@ -16,13 +17,52 @@ export function unchangedFields(probes,previous,frame,io,known){
 }
 
 const digest=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
-function pixels({width,data},r){
-  const hash=createHash("sha256");
-  for(let y=r.y;y<r.y+r.height;y++){
-    const start=(y*width+r.x)*4;
-    hash.update(data.subarray(start,start+r.width*4));
+
+// Never put pending samples or numeric readings in a cursor. A client can
+// supply the previous numbers it wants to compare, bound to the exact cursor.
+function batchChanges({limit=8,stable=2,previous},probes,base,values){
+  const numbers={...previous},confirmed={...base},pending=new Map(),events=[];
+  for(const [id,n] of Object.entries(numbers)){
+    if(!probes.some(p=>p.id===id&&p.kind==="number")||base?.[id]?.value!==digest(n))
+      throw Error("events.previous must match a numeric changes reading");
   }
-  return hash.digest("hex");
+  let initial=!base;
+  function sample(next,fresh,ms){
+    const changed={},delta={};
+    for(const {id,kind} of probes){
+      const field=next[id];
+      if(!initial&&field.value===confirmed[id].value){
+        pending.delete(id);
+        confirmed[id]=field;
+        continue;
+      }
+      // Reusing a known result on identical pixels still requires one new
+      // capture per hit. Unknown OCR is read again even on a static crop.
+      let candidate=pending.get(id);
+      if(candidate?.fingerprint!==field.value){
+        candidate={fingerprint:field.value,value:fresh[id],hits:0};
+        pending.set(id,candidate);
+      }
+      if(!initial&&++candidate.hits<stable)continue;
+      pending.delete(id);
+      confirmed[id]=field;
+      const {value}=candidate;
+      if(!initial)changed[id]=value;
+      if(base?.[id].value===field.value)delete values[id];
+      else values[id]=value;
+      if(kind==="number"){
+        const n=numbers[id];
+        if(Number.isSafeInteger(n)&&Number.isSafeInteger(value)&&Number.isSafeInteger(value-n))
+          delta[id]=value-n;
+        numbers[id]=value;
+      }
+    }
+    initial=false;
+    if(Object.keys(changed).length)
+      events.push({ms,values:changed,...(Object.keys(delta).length?{delta}:{})});
+    return events.length>=limit;
+  }
+  return {sample,events,confirmed};
 }
 
 // Cursors are read-only, scoped to a single live window and probe definition.
@@ -37,10 +77,11 @@ export async function readChanges(arg,io,clock,wait){
   const probes=arg.probes??match?.probes;
   const key=digest([scope,patch,origin,width,height,arg.language,probes]);
   const base=match?.key===key?match.fields:undefined;
-  if(!arg.probes&&!base)return {state:"expired"};
+  if(!base&&(!arg.probes||arg.events?.previous))return {state:"expired"};
   const metrics={frames:0,ocrCalls:0,reused:0};
   let previous,fields=base;
   const values={};
+  const batch=arg.events&&batchChanges(arg.events,probes,base,values);
   do{
     io.check();
     const before=clock(),frame=await io.frame();
@@ -65,19 +106,21 @@ export async function readChanges(arg,io,clock,wait){
       const fingerprint=digest(value);
       next[id].value=fingerprint;
       next[id].known=value!==null;
-      if(fingerprint!==base?.[id].value)values[id]=value;
+      if(!batch&&fingerprint!==base?.[id].value)values[id]=value;
     }
     fields=next;
     previous=frame;
-    if(!base||Object.keys(values).length||clock()>=end)break;
+    const done=batch?batch.sample(next,fresh,Math.round(before-start)):!base||Object.keys(values).length;
+    if(done||clock()>=end)break;
     await wait(Math.max(1,Math.min(end-clock(),intervalMs-(clock()-before))));
   }while(clock()<end);
   io.check();
-  const state=!base?"snapshot":Object.keys(values).length?"delta":"unchanged";
+  const changed=batch?batch.events.length:Object.keys(values).length;
+  const state=!base?"snapshot":changed?"delta":"unchanged";
   const cursor=randomBytes(12).toString("hex");
   if(scope&&cache){
-    cache.set(cursor,{key,at:clock(),fields,probes});
+    cache.set(cursor,{key,at:clock(),fields:batch?.confirmed??fields,probes});
     if(cache.size>8)cache.delete(cache.keys().next().value);
   }
-  return {state,cursor,values,metrics:{...metrics,ms:Math.round(clock()-start)}};
+  return {state,cursor,values,...(batch?{events:batch.events}:{}),metrics:{...metrics,ms:Math.round(clock()-start)}};
 }

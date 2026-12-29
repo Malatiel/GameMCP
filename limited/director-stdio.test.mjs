@@ -20,12 +20,17 @@ test("compiled scene rechecks an object by ID after hover and confirms the effec
     assert.ok(!r.isError,r.content[0].text);
     return JSON.parse(r.content[0].text);
   };
-  assert.deepEqual((await call({},"game_window")).matching,[{pid:417701,foreground:true,readiness:"virtual-window"}]);
+  assert.deepEqual((await call({},"game_window")).matching,[{pid:417701,foreground:true,readiness:"ready"}]);
   const first=await call({mode:"map",review:0});
   const button=first.objects.find(o=>o.label==="Play");
   assert.deepEqual(button.actions,["click"]);
   const req={mode:"run",since:first.cursor,review:0,steps:[
     {op:"click",id:button.id,label:"Play",expect:{label:"Ready"}}]};
+  await call({control:"cancel"},"game_window");
+  assert.equal((await call(req)).state,"expired");
+  const renewed=await call({mode:"map",review:0});
+  req.since=renewed.cursor;
+  req.steps[0].id=renewed.objects.find(o=>o.label==="Play").id;
   const result=await call(req);
   assert.equal(result.state,"complete",result.reason);
   const {attempts,verified,frames,ocrCalls}=result.metrics;
@@ -50,7 +55,7 @@ test("compiled director watches across requests, cancels and verifies a virtual 
     return JSON.parse(result.content[0].text);
   }
   // Never send an input plan unless the fixture is the only configured target.
-  assert.deepEqual((await call({},"game_window")).matching,[{pid:417701,foreground:true,readiness:"virtual-window"}]);
+  assert.deepEqual((await call({},"game_window")).matching,[{pid:417701,foreground:true,readiness:"ready"}]);
   const region={x:12,y:20,width:8,height:8};
   const probes=[{id:"ready",kind:"color",region,rgb:[255,0,0],tolerance:0},
     {id:"done",kind:"color",region,rgb:[0,255,0],tolerance:0}];
@@ -82,17 +87,47 @@ test("compiled director watches across requests, cancels and verifies a virtual 
   assert.equal((await call({mode:"stop"})).state,"cancelling");
   const stopped=await poll(r=>r.state==="stopped");
   assert.equal(stopped.reason,"Cancelled");
+  // An unrelated input must not borrow a workflow's frame or cancel the watch.
+  await call({mode:"start",probes,durationMs:6000,intervalMs:80});
+  await poll(r=>r.state==="watching");
+  const blocked=await client.callTool({name:"game_input",arguments:{input:{action:"hover",x:16,y:24}}});
+  assert.ok(blocked.isError);
+  assert.match(blocked.content[0].text,/workflow is already active/i);
+  const control=control=>call({control},"game_window");
+  assert.equal((await control("status")).workflow,"running");
+  assert.equal((await control("cancel")).workflow,"cancelling");
+  await poll(r=>r.state==="stopped");
+  assert.equal((await control("status")).workflow,"idle");
+  await call({region},"game_view");
+  assert.equal((await control("cancel")).workflow,"idle");
+  const stale=await client.callTool({name:"game_input",arguments:{input:{action:"hover",x:16,y:24}}});
+  assert.ok(stale.isError);
+  assert.match(stale.content[0].text,/observe with game_view/i);
   const guard=[{probe:"ready",op:"eq",value:100}];
   const step={input:{action:"mouse-left",x:16,y:24},guard,expect:[{probe:"done",op:"eq",value:100}]};
-  const run=await call({mode:"run",probes,viewport:{width:80,height:64},intervalMs:80,
-    tasks:[{id:"press",priority:50,when:guard,steps:[step]}]});
+  const choose=options=>call({mode:"run",probes,viewport:{width:80,height:64},intervalMs:80,
+    tasks:[{id:"press",priority:50,when:guard,steps:[{choose:options,waitMs:500}]}]});
+  const press={id:"red",when:guard,...step};
+  const unsafe=await choose([press,{...press,id:"duplicate"}]);
+  assert.equal(unsafe.state,"stopped");
+  assert.equal(unsafe.blocked.phase,"choose");
+  assert.equal(unsafe.metrics.hovers,0);
+  assert.equal(unsafe.metrics.attempts,0);
+  const run=await choose([press,{...press,id:"green",when:step.expect,guard:step.expect,expect:guard}]);
   assert.equal(run.state,"complete",run.reason);
+  assert.equal(run.events.find(e=>e.type==="verified").choice,"red");
   assert.deepEqual(run.values,{ready:0,done:100});
   assert.deepEqual([run.metrics.hovers,run.metrics.attempts,run.metrics.verified],[1,1,1]);
   assert.ok(run.metrics.frames>=3);
   const change=await call({mode:"changes",since:still.cursor});
   assert.equal(change.state,"delta");
   assert.deepEqual(change.values,{ready:0,done:100});
+  const window=await call({mode:"changes",since:still.cursor,events:{stable:2,limit:1},
+    durationMs:2000,intervalMs:80});
+  assert.equal(window.state,"delta");
+  assert.equal(window.metrics.frames,2);
+  assert.deepEqual(window.events.map(row=>row.values),[change.values]);
+  assert.equal((await call({mode:"changes",since:window.cursor})).state,"unchanged");
   const event=await call({mode:"events",region,after:baseline.hash,waitMs:0,stableFrames:1},"game_fast");
   assert.equal(event.state,"changed");
   assert.deepEqual((await call({mode:"poll"})).tasks,[{id:"press",state:"complete",verified:1}]);

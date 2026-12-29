@@ -91,10 +91,19 @@ async function traffic(mode){
   const values={};
   while(index<frames.length){
     const start=index;
-    const args=cursor?{mode,since:cursor,intervalMs,durationMs:(frames.length-index)*intervalMs}:{mode,probes};
+    const args=mode==="events"?{mode:"changes",probes,events:{stable:2},intervalMs,durationMs:frames.length*intervalMs}:
+      cursor?{mode,since:cursor,intervalMs,durationMs:(frames.length-index)*intervalMs}:{mode,probes};
     const report=await runDirector(args,io);
     assert.ok(index>start);
-    for(let i=start;i<index-1;i++)assert.deepEqual(values,expected[i]);
+    if(args.events){
+      assert.equal(index,frames.length);
+      assert.equal(report.state,"snapshot");
+      assert.deepEqual(report.events,[
+        {ms:4*intervalMs,values:{score:1350},delta:{score:150}},
+        {ms:7*intervalMs,values:{score:1470},delta:{score:120}},
+        {ms:10*intervalMs,values:{score:1800},delta:{score:330}}
+      ]);
+    }else for(let i=start;i<index-1;i++)assert.deepEqual(values,expected[i]);
     Object.assign(values,report.values);
     assert.deepEqual(values,expected[index-1]);
     calls++;
@@ -105,8 +114,9 @@ async function traffic(mode){
   }
   return {calls,ocrCalls,requestBytes,reportBytes,totalBytes:requestBytes+reportBytes};
 }
-const sample=await traffic("sample"),changes=await traffic("changes");
-assert.deepEqual([sample.calls,changes.calls],[12,5]);
+const sample=await traffic("sample"),changes=await traffic("changes"),events=await traffic("events");
+assert.deepEqual([sample.calls,changes.calls,events.calls],[12,5,1]);
+assert.equal(events.ocrCalls,6);
 console.log(JSON.stringify({frames:frames.length,width,height,probes:probes.length,
   baseline:before,watch:after,speedup:Number((before.medianMs/after.medianMs).toFixed(2)),
-  directorJSON:{sample,changes}},null,2));
+  directorJSON:{sample,changes,events}},null,2));

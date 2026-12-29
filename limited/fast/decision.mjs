@@ -57,29 +57,37 @@ function scoring({weights,constraints=[],minScore,tieMargin=0}){
     (max===undefined||valid(max))&&!(min>max)),"Expected numeric bounds");
   const scored=fields.filter(k=>weights[k]!==0);
   const required=new Set([...scored,...constraints.map(c=>c.field)]);
-  function choose(options){
-    let best;
-    const scores=[];
-    for(const {id,values} of options){
-      if(constraints.some(({field,min,max})=>values[field]<min||values[field]>max))continue;
-      let score=0,magnitude=0,exact=true;
-      for(const field of scored){
-        const term=weights[field]*values[field];
-        score+=term;
-        magnitude+=Math.abs(term);
-        exact&&=Number.isSafeInteger(term)&&Number.isSafeInteger(score);
-      }
-      // Allow for floating point roundoff at inclusive decimal boundaries.
-      // Integer scores in the safe range use exact comparisons.
-      const tolerance=exact?0:magnitude*Number.EPSILON;
-      if(minScore!==undefined&&score+tolerance<minScore)continue;
-      const item={id,score,tolerance};
-      scores.push(item);
-      if(!best||score>best.score)best=item;
+  const below=(a,b)=>a<b&&b-a>Math.max(Math.abs(a),Math.abs(b))*Number.EPSILON;
+  function evaluate(id,values){
+    if(constraints.some(({field,min,max})=>below(values[field],min)||below(max,values[field])))return;
+    // Both integer factors fit in a Number, but a product can reach 10^18.
+    // Convert before multiplication so even unit differences survive.
+    if(scored.every(k=>Number.isInteger(weights[k])&&Number.isInteger(values[k]))){
+      const score=scored.reduce((sum,k)=>sum+BigInt(weights[k])*BigInt(values[k]),0n);
+      if(minScore!==undefined&&score<minScore)return;
+      return {id,score,tolerance:0};
     }
-    return scores.filter(s=>s.score+tieMargin+s.tolerance>=best.score-best.tolerance).map(s=>s.id).sort();
+    // Compensate for lost low bits across many decimal terms.
+    let sum=0,correction=0,magnitude=0;
+    for(const field of scored){
+      const term=weights[field]*values[field],next=sum+term;
+      correction+=Math.abs(sum)>=Math.abs(term)?(sum-next)+term:(term-next)+sum;
+      sum=next;
+      magnitude+=Math.abs(term);
+    }
+    const score=sum+correction,tolerance=magnitude*Number.EPSILON;
+    if(minScore!==undefined&&score+tolerance<minScore)return;
+    return {id,score,tolerance};
   }
-  return {required,choose};
+  function choose(items){
+    const scores=items.filter(Boolean);
+    if(!scores.length)return [];
+    const best=scores.reduce((a,b)=>a.score>b.score?a:b);
+    return scores.filter(s=>typeof best.score==="bigint"&&typeof s.score==="bigint"?
+      best.score-s.score<=tieMargin:
+      Number(best.score)-Number(s.score)<=tieMargin+best.tolerance+s.tolerance).map(s=>s.id).sort();
+  }
+  return {required,evaluate,choose};
 }
 
 // Hold every other axis fixed. Count contexts in which this observation
@@ -131,16 +139,20 @@ export async function analyzeDecision(args,rank){
     scenarios*=a.size;
   }
   if(missing.length)return {...empty,state:"unknown",reason:"missing-fields",missing};
+  // Each option depends only on its own axis. Score once per observation
+  // after checking the scenario budget. Custom rankers still see fresh rows.
+  if(model)for(const a of axes)a.scores=Array.from({length:a.size},(_,i)=>model.evaluate(a.id,a.at(i)));
   const outcomes=[],possible=new Set();
   let tied=0,none=0;
   for(let i=0;i<scenarios;i++){
-    const rows=axes.map(a=>({id:a.id,values:a.at(Math.floor(i/a.stride)%a.size)}));
+    const index=a=>Math.floor(i/a.stride)%a.size;
     let chosen;
     if(rank){
+      const rows=axes.map(a=>({id:a.id,values:a.at(index(a))}));
       const result=await rank(rows);
       assert(result===null||typeof result==="string"&&result.length>0,"Invalid decision result");
       chosen=result===null?[]:[result];
-    }else chosen=model.choose(rows);
+    }else chosen=model.choose(axes.map(a=>a.scores[index(a)]));
     if(chosen.length>1)tied++;
     if(!chosen.length)none++;
     for(const id of chosen)possible.add(id);

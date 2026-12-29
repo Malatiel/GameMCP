@@ -52,7 +52,7 @@ test("compiled scenes share a virtual window, persist aliases and grant no stand
         assert.equal(field in scene.inputSchema.properties,input);
       // Verify the exact fixture identity before any observation or input request.
       assert.deepEqual((await call({},"game_window")).matching,
-        [{pid:417701,foreground:true,...(input?{readiness:"virtual-window"}:{})}]);
+        [{pid:417701,foreground:true,...(input?{readiness:"ready"}:{})}]);
       await check(call,send);
     }catch(error){t.diagnostic(diagnostics);throw error}
     finally{await client.close()}

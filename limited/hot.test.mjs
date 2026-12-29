@@ -98,6 +98,18 @@ test("malformed or corrupted releases fail closed, then recover with a clean bui
   assert.equal(loadFast().api.watch(),3);
 });
 
+test("the verified graph ignores stale Node cache entries for a release path",t=>{
+  const {root,loadFast,prepare,publish,run}=fixture(t);
+  const {version}=prepare(1);
+  const dir=join(root,version);
+  const cached=createRequire(import.meta.url)(join(dir,"api.mjs"));
+  assert.equal(cached.watch(),1);
+  writeFileSync(join(dir,"cards.mjs"),"export const readCards=()=>2;");
+  publish({version,digest:run("hot.mjs","--verify",version)});
+  assert.equal(loadFast().api.watch(),2);
+  assert.equal(cached.watch(),1);
+});
+
 test("preflight rejects unexpected imports and incomplete interfaces",t=>{
   const {prepare}=fixture(t);
   assert.throws(()=>prepare(1,{api:'export {watch} from "./observe.mjs";'}),/Incompatible fast API/);

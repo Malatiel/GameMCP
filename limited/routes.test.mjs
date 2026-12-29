@@ -88,6 +88,18 @@ test("skill graph ranks observed reliability and latency while ignoring the firs
   assert.equal(saved.size,3);
 });
 
+test("client cancellation cannot quarantine a verified route",async()=>{
+  const {io,failures}=skillFixture();
+  const {name,proof}=await teach(io,"open.gear","home","items",["gear"]);
+  const retry={mode:"navigate",language:"en-US",route:{...chart,name,proof}};
+  const client=new AbortController();
+  const stopped=await runFlow(retry,async()=>{client.abort();client.signal.throwIfAborted()},
+    {...io,cancelled:()=>client.signal.aborted});
+  assert.equal(stopped.state,"stopped");
+  assert.equal(stopped.metrics.inputs,0);
+  assert.deepEqual(failures,[]);
+});
+
 test("only pinned replays record a bounded failure category, quarantine requires new explicit steps",async()=>{
   const {io,saved,failures}=skillFixture();
   const {name,proof}=await teach(io,"open.gear","home","items",["gear"]);

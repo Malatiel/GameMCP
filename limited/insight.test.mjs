@@ -110,6 +110,7 @@ test("each retained trace vetoes mismatches, including a failed periodic recheck
 
 test("partial, copied and failed traces cannot authorize a substitution",()=>{
   for(const invalid of [{trace:steps(sample(3))},{trace:sample(3).map(s=>({...s,reused:true}))},
+    {trace:sample(null)},{trace:sample(NaN)},{trace:sample(Infinity)},
     {success:false,trace:sample(3)},{trace:[{op:"wait"}]}]){
     const memory=createInsight();
     memory.observe(scope,{trace:sample(1)});

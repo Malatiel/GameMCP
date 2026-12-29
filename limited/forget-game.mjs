@@ -13,13 +13,14 @@ export function forgetGame({exe,profile="",apply=false},directory=join(import.me
   if(!profiles.game)throw Error("Invalid game or profile");
   const {revision,warning}=profiles.read();
   if(warning)throw Error(warning);
+  const options={directory,readOnly:!apply,existing:true};
   const skills=lstatSync(join(directory,"skills.sqlite"),{throwIfNoEntry:false})?
-    openSkillStore(profiles.game,{directory}):undefined;
+    openSkillStore(profiles.game,options):undefined;
   let memory;
   try{
     // Validate every existing store before removing anything from the profile.
     if(lstatSync(join(directory,"memory.sqlite"),{throwIfNoEntry:false}))
-      memory=openMemoryStore(profiles.game,{directory,readOnly:!apply,existing:true});
+      memory=openMemoryStore(profiles.game,options);
     const summary={mode:apply?"removed":"preview",profile:profiles.game.slice(0,12),
       json:Boolean(revision),routes:skills?.status().stored??0,subjects:memory?.status().subjects??0};
     if(apply){

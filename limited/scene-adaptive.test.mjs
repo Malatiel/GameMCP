@@ -96,6 +96,69 @@ test("a second occurrence elsewhere in the panel invalidates a selected field",a
   assert.equal(b.state,"partial");
 });
 
+test("an old card outside the source must clear before hovering the next point",async()=>{
+  for(const linger of [2,Infinity]){
+    const {io,moves,run}=await setup();
+    let remaining=0;
+    io.onMove=index=>{if(index===-1&&moves.length===2)remaining=linger};
+    io.change=(f,index)=>{
+      if(index===0||index<0&&remaining>0){
+        // The entire grid has already returned to its neutral appearance.
+        paint(f,190,card.y,72,card.height,94);
+        if(index<0){
+          paint(f,card.x,card.y,158,card.height,11);
+          for(let k=0;k<12;k++)paint(f,54+k*8,79,3,18,235);
+          remaining--;
+        }
+      }
+    };
+    const out=await run();
+    if(linger===Infinity){
+      assert.equal(out.state,"stopped");
+      assert.equal(out.cursor,undefined);
+      assert.equal(moves.length,2);
+    }else{
+      assert.equal(remaining,0);
+      assert.equal(out.state,"complete",JSON.stringify(out));
+      assert.equal(moves.length,4);
+    }
+  }
+});
+
+test("previously moving strokes clear only when the source and card background return",async()=>{
+  for(const kind of ["motion","residue","grid","card","fragment","new"]){
+    const {io,moves,run}=await setup();
+    let frames=0;
+    io.change=(f,index)=>{
+      if(index!==-1)return;
+      if(moves.length===2&&kind!=="new"){
+        for(let x=58;x<=122;x+=8)paint(f,x,79,2,18,235);
+      }
+      if(moves.length!==4)return;
+      if(kind==="grid")paint(f,points[1].x,points[1].y,1,1,111);
+      if(kind==="card")paint(f,card.x,card.y,160,card.height,12);
+      if(kind==="fragment")paint(f,48,74,85,28,12);
+      // Different moving stripes coincide with some strokes in each frame.
+      // None remains in place unless we also leave a persistent fragment.
+      const offset=kind==="fragment"?0:frames++%3*24;
+      for(const x of [54,62])paint(f,x+offset,79,3,18,235);
+      if(kind==="residue")for(const x of [142,172])paint(f,x,79,3,18,235);
+    };
+    const out=await run();
+    if(kind==="motion"){
+      assert.equal(out.state,"complete",JSON.stringify(out));
+      assert.equal(out.metrics.motionClears,1);
+      assert.equal(moves.length,4);
+      assert.ok(frames>=3);
+    }else{
+      assert.equal(out.state,"stopped");
+      assert.equal(out.cursor,undefined);
+      assert.equal(moves.length,4);
+      assert.equal(out.diagnostics.blockedBy,kind==="grid"?"source":"tooltip");
+    }
+  }
+});
+
 test("a one-shot guard failure in an overlapping reader is terminal",async()=>{
   const {io,moves,run}=await setup();
   let release,once=false;

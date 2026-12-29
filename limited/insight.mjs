@@ -6,6 +6,7 @@ const maxScopes=8,maxFields=64,maxSteps=64,maxFrames=12,maxRuns=4,recheck=8;
 const pureOps=new Set(["extract","derive","decide"]);
 const digest=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const hash=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
+const known=value=>value!=null&&(typeof value!=="number"||Number.isFinite(value));
 const record=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 const shape=(v,keys)=>record(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const list=(v,max,test)=>Array.isArray(v)&&v.length<=max&&v.every(test);
@@ -94,10 +95,9 @@ function learn(s,names,values,dependsOn){
   const order=ordered(fields),changed=new Set(),frame=Array(fields.length).fill(null);
   for(const [i,value] of readings){
     const f=fields[i];
-    const known=value!=null&&(typeof value!=="number"||Number.isFinite(value));
-    const next=known?digest([s.id,f.id,value]):null;
+    const next=known(value)?digest([s.id,f.id,value]):null;
     if(next&&f.value&&next!==f.value)changed.add(i);
-    f.stale=!known;
+    f.stale=next===null;
     f.value=next;
     frame[i]=next??false;
   }
@@ -153,7 +153,7 @@ function describe(steps){
 function train(s,trace){
   const {id,shape,copies}=describe(trace);
   if(!copies.length){s.runs=null;return}
-  const row=trace.map(({result},i)=>shape[i][2]&&result!==undefined?digest([s.id,shape[i],result]):null);
+  const row=trace.map(({result},i)=>shape[i][2]&&known(result)?digest([s.id,shape[i],result]):null);
   if(trace.some((step,i)=>step.reused||shape[i][2]&&!row[i])){s.runs=null;return}
   const rows=s.runs?.id===id?s.runs.rows:[];
   s.runs={id,rows:[...rows,row].slice(-maxRuns),skips:0};

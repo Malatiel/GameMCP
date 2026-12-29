@@ -52,7 +52,7 @@ try{
   await client.connect(transport);
   const first=await client.callTool({name:"game_window",arguments:{}});
   assert.deepEqual(JSON.parse(first.content[0].text).matching,
-    [{pid:417701,foreground:true,readiness:"virtual-window"}]);
+    [{pid:417701,foreground:true,readiness:"ready"}]);
   // Alternate which method runs first. Exclude one warmup of each.
   await trial(false);await trial(true);
   const result={single:[],survey:[]};

@@ -41,6 +41,80 @@ test("no continuation on mismatch, timeout, ambiguity, transaction label or focu
   const closed=await runFlow({mode:"navigate",steps:[step]},()=>{throw Error("Target changed")});
   assert.equal(closed.reason,"Target changed");
 });
+
+// Model the compact read boundary, including the server's post-filter limit.
+function panels({before,after,blank=false}={}){
+  let page=0,reads=0;
+  const clicks=[];
+  return {clicks,invoke:async(n,a)=>{
+    if(n==="game_fast"&&a.mode==="study")return {hash:"study"};
+    if(n==="game_fast"&&a.mode==="events")return a.after?{state:"changed"}:{hash:"base"};
+    if(n==="game_read"){
+      const labels=blank&&reads++===0?[]:page===0&&before?before:page>0&&after?after:
+        ["Menu","Open "+page,"Page "+page];
+      const found=labels.filter(s=>a.find===undefined||[a.find].flat().includes(s));
+      return {lines:found.slice(0,200).map((text,i)=>[100,i+50,text]),truncated:found.length>200};
+    }
+    assert.equal(n,"game_input");
+    clicks.push(a.input.label);
+    page++;
+    return {};
+  }};
+}
+function navigation(count=1){
+  let data;
+  const profiles={game:"demo",read:()=>({revision:0,data}),commit:(_,d)=>{data=d;return {ok:true}}};
+  const io={profiles,width:800,height:600,patch:"0123456789abcdef"};
+  const route={name:"panels",scheme:"keyboard-mouse",adaptive:true};
+  const steps=Array.from({length:count},(_,i)=>({region:step.region,watch:{...step.region},
+    action:"open",label:"Open "+i,expect:"Page "+(i+1),...(i%2?{anchor:"Menu"}:{})}));
+  const task={mode:"navigate",language:"en-US",steps,route};
+  return {io,task};
+}
+test("one preflight read per shared area on both new and saved navigation steps",async()=>{
+  const {io,task}=navigation(8);
+  let args=task;
+  for(const state of ["learned","reused"]){
+    const ui=panels();
+    const r=await runFlow(args,ui.invoke,io);
+    assert.equal(r.state,"complete",r.reason);
+    assert.equal(r.route.state,state);
+    assert.deepEqual(ui.clicks,task.steps.map(s=>s.label));
+    assert.equal(r.metrics.calls.game_read,16);
+    assert.equal(r.metrics.completed,8);
+    args={...task,steps:undefined,route:{...task.route,proof:r.route.proof}};
+  }
+});
+test("shared reads refuse ambiguous, missing or already visible labels including after a blank frame",async()=>{
+  for(const opts of [{before:["Open 0","Open 0"]},{before:["Other"]},{before:["Open 0","Page 1"]},
+    {blank:true,before:["Open 0","Page 1"]},{after:["Page 1","Page 1"]}]){
+    const {io,task}=navigation();
+    const ui=panels(opts);
+    const r=await runFlow(task,ui.invoke,io);
+    assert.equal(r.state,"stopped");
+    assert.equal(r.metrics.completed,0);
+    assert.deepEqual(ui.clicks,opts.after?["Open 0"]:[]);
+  }
+});
+test("different crops require separate reads and truncated labels cannot authorize input",async()=>{
+  const {task,io}=navigation();
+  const watch={...step.region,x:step.region.x+1};
+  const split=await runFlow({...task,steps:[{...task.steps[0],watch}]},panels().invoke,io);
+  assert.equal(split.state,"complete");
+  assert.equal(split.metrics.calls.game_read,3);
+  const dense=["Open 0",...Array(200).fill("Other")];
+  const r=await runFlow(task,panels({before:dense}).invoke,io);
+  assert.equal(r.state,"complete",r.reason);
+  assert.equal(r.metrics.calls.game_read,2,"both exact matches must come from the same observation");
+  const replay={...task,steps:undefined,route:{...task.route,proof:r.route.proof}};
+  for(const [args,before] of [[task,[...dense,"Page 1"]],[task,[...dense,"Open 0"]],[replay,dense]]){
+    const ui=panels({before});
+    const stopped=await runFlow(args,ui.invoke,io);
+    assert.equal(stopped.state,"stopped");
+    assert.deepEqual(ui.clicks,[]);
+  }
+});
+
 // Round, invented values for a mixed-currency staff and ring upgrade.
 const build={level:70,dps:5000,gemLevel:14,lightShare:0.8,lightFactor:500,coldFactor:400,
   castFactor:200,critChance:20,critBonus:150,str:40,dex:60,int:170,minStr:25,minDex:20,minInt:120,

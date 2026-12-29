@@ -80,6 +80,125 @@ test("one bounded request waits for the first semantic change or the deadline",a
   assert.equal(io.frames,8);
 });
 
+test("one request batches stable frames, shares captures and returns the final snapshot",async()=>{
+  const io=clocked();
+  io.wait=async ms=>{
+    io.ms+=ms;
+    if(io.ms===80){io.data[16]=43;io.data[20]=2}
+    if(io.ms===240)io.data[16]=40;
+  };
+  const a=await read(io,{probes,events:{limit:2},durationMs:500,intervalMs:80});
+  assert.equal(a.state,"snapshot");
+  assert.deepEqual(a.events,[
+    {ms:160,values:{price:43,title:"Copper Guard"},delta:{price:1}},
+    {ms:320,values:{price:40},delta:{price:-3}}
+  ]);
+  assert.deepEqual(a.values,{price:40,title:"Copper Guard",icon:a.values.icon});
+  assert.equal(typeof a.values.icon,"number");
+  assert.deepEqual(a.metrics,{frames:5,ocrCalls:5,reused:9,ms:320});
+  assert.equal(io.frames,5);
+  assert.equal(io.reads,5);
+  assert.doesNotMatch(JSON.stringify([...io.changesHistory.values()]),/Iron|Copper|Guard|"Buffer"|:40\b/);
+  const next=await read(io,{since:a.cursor});
+  assert.equal(next.state,"unchanged");
+  assert.equal(next.metrics.ocrCalls,0);
+  assert.equal("events" in next,false);
+});
+
+test("a return to baseline discards partial hits and continuations only advance confirmed fields",async()=>{
+  const io=clocked(),a=await read(io);
+  io.data[16]=71;
+  io.wait=async ms=>{
+    io.ms+=ms;
+    if(io.ms===80)io.data[16]=42;
+    if(io.ms===160)io.data[16]=71;
+  };
+  const b=await read(io,{since:a.cursor,events:{},durationMs:240,intervalMs:80});
+  assert.equal(b.state,"unchanged");
+  assert.deepEqual(b.values,{});
+  assert.deepEqual(b.events,[]);
+  assert.equal(b.metrics.frames,3);
+  const c=await read(io,{since:b.cursor,events:{previous:{price:42}},durationMs:200,intervalMs:80});
+  assert.equal(c.state,"delta");
+  assert.deepEqual(c.values,{price:71});
+  assert.deepEqual(c.events,[{ms:80,values:{price:71},delta:{price:29}}]);
+  const d=await read(io,{since:c.cursor,events:{},durationMs:200,intervalMs:80});
+  assert.equal(d.state,"unchanged");
+  assert.deepEqual(d.events,[]);
+  assert.equal(d.metrics.ocrCalls,0);
+});
+
+test("events preserve a round trip and never subtract unknowns",async()=>{
+  const io=clocked(),a=await read(io);
+  io.data[16]=0;
+  io.data[20]=2;
+  io.wait=async ms=>{
+    io.ms+=ms;
+    if(io.ms===80)io.data[16]=41;
+    if(io.ms===160){io.data[16]=42;io.data[20]=1}
+  };
+  const b=await read(io,{since:a.cursor,durationMs:240,intervalMs:80,events:{stable:1,previous:{price:42}}});
+  assert.equal(b.state,"delta");
+  assert.deepEqual(b.values,{});
+  assert.deepEqual(b.events,[
+    {ms:0,values:{price:null,title:"Copper Guard"}},
+    {ms:80,values:{price:41}},
+    {ms:160,values:{price:42,title:"Iron Guard"},delta:{price:1}}
+  ]);
+  io.data[16]=35;
+  const c=await read(io,{since:b.cursor,durationMs:160,intervalMs:80,events:{stable:1}});
+  assert.deepEqual(c.events,[{ms:0,values:{price:35}}]);
+  const old=await read(io,{since:a.cursor});
+  assert.deepEqual(old.values,{price:35});
+});
+
+test("a flapping field does not delay others or leak into the cursor at the event cap",async()=>{
+  const io=clocked(),region0=region(0);
+  const fields=[probes[0],probes[1],{id:"digits",kind:"text",region:region0},
+    {id:"match",kind:"label",region:region0,text:"43"}];
+  io.wait=async ms=>{
+    io.ms+=ms;
+    if(io.ms===80)io.data[16]=43;
+    if(io.ms===160)io.data[20]=2;
+  };
+  const a=await read(io,{probes:fields,intervalMs:80,durationMs:500,events:{limit:1}});
+  assert.deepEqual(a.events,[{ms:160,values:{price:43,digits:"43",match:1},delta:{price:1}}]);
+  assert.deepEqual(a.values,{price:43,digits:"43",match:1,title:"Iron Guard"});
+  assert.equal(io.reads,4);
+  const b=await read(io,{since:a.cursor,intervalMs:80,durationMs:500,events:{limit:1}});
+  assert.deepEqual(b.events,[{ms:80,values:{title:"Copper Guard"}}]);
+  assert.equal(b.metrics.ocrCalls,1);
+});
+
+test("event options require bounded changes and a verified numeric cursor baseline",async()=>{
+  const io=clocked(),a=await read(io);
+  const bounded={since:a.cursor,durationMs:500};
+  for(const events of [{limit:0},{limit:17},{stable:0},{stable:9},{unknown:1},
+    {previous:{icon:a.values.icon}},{previous:{title:123}},{previous:{other:42}},
+    {previous:{price:43}},{previous:{price:-2}},{previous:{price:Number.MAX_SAFE_INTEGER+1}}])
+    await assert.rejects(async()=>read(io,{...bounded,events}));
+  await assert.rejects(read(io,{probes,events:{}}),/durationMs/);
+  await assert.rejects(read(io,{probes,durationMs:200,events:{previous:{price:42}}}),/since/);
+  const writable=directorSchemas(z,crop,true).request;
+  for(const mode of ["sample","watch","start","load","save","run"]){
+    const args=writable.parse({probes:probes.slice(0,1),mode,events:{},durationMs:200});
+    await assert.rejects(runDirector(args,io),/events/);
+  }
+  io.patch="2";
+  assert.deepEqual(await read(io,{...bounded,events:{previous:{price:42}}}),{state:"expired"});
+  assert.equal(io.frames,1);
+});
+
+test("loss of focus after an event cannot publish a partial cursor or mutate the baseline",async()=>{
+  const io=clocked(),a=await read(io);
+  io.data[16]=55;
+  io.wait=async ms=>{io.ms+=ms;io.lost=true};
+  await assert.rejects(read(io,{since:a.cursor,events:{stable:1},durationMs:400}),/Focus lost/);
+  assert.equal(io.changesHistory.size,1);
+  io.lost=false;
+  assert.deepEqual((await read(io,{since:a.cursor})).values,{price:55});
+});
+
 test("window, geometry, patch, language, definitions, TTL and capacity isolate cursors",async()=>{
   for(const field of [{scope:"other"},{origin:[0,50]},{patch:"2"},{width:5,height:2}]){
     const io=clocked(),{cursor}=await read(io);

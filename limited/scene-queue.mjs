@@ -55,9 +55,9 @@ export async function executeSceneQueue(steps,ops){
   const reports=[],attempted=new Set();
   let current,target,context,confirmed;
   const stop=reason=>({state:"stopped",reason,reports,step:reports.length+1,current,target});
-  async function observe(){
+  async function observe(op){
     check();
-    current=await read();
+    current=await read(op);
     check();
     return current;
   }
@@ -83,7 +83,7 @@ export async function executeSceneQueue(steps,ops){
       target=undefined;
       if(step.delayMs)await wait(step.delayMs);
       if(step.op==="sample"){
-        reports.push(await report(await observe()));
+        reports.push(await report(await observe(step.op)));
       }else if(step.op==="inspect"){
         await observe();
         const object=current.objects.find(o=>o.id===step.id);

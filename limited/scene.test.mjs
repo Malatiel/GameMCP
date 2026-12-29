@@ -16,8 +16,9 @@ const clickNext=(label,effect)=>({op:"clickNext",label,expect:{label:effect},tim
 
 // The window, clock, pointer and OCR engine are the only simulated boundaries.
 // Run the real layout classifier, object mapping, cursor and action logic.
-function fixture(){
-  const session=sceneSession();
+function fixture(store){
+  const session=sceneSession(store?{game:"a".repeat(64),store}:undefined);
+  const parser=store?sceneSchema(z,crop,true,true):schema;
   const live={scope:"test:1",width:192,height:98,patch:"test",scheme:"keyboard-mouse",language:"en-US"};
   let time=0;
   const io={live,origin:[0,0],version:"1",now:()=>time,sharp,discover,words:[top("Play")],tone:0,sent:[],
@@ -27,8 +28,8 @@ function fixture(){
     ocr:async()=>{time+=io.ocrTime??0;return structuredClone(io.words)},
     send:async input=>{io.sent.push(input.action);io.onSend?.(input.action)}
   };
-  const call=(args={mode:"map"})=>session.request(schema.parse({review:0,...args}),io);
-  return {io,call,live};
+  const call=(args={mode:"map"})=>session.request(parser.parse({review:0,...args}),io);
+  return {io,call,live,session};
 }
 
 test("scene cursor skips identical pixels and reconstructs changed, removed and duplicate readings",async()=>{
@@ -53,6 +54,46 @@ test("scene cursor skips identical pixels and reconstructs changed, removed and 
   assert.deepEqual([q.metrics.frames,q.metrics.ocrCalls,q.metrics.reused],[3,1,2]);
 });
 
+test("compact samples can revisit an exact crop and still emit deltas from the last step",async()=>{
+  const {io,call}=fixture();
+  const steps=Array.from({length:4},()=>({op:"sample"}));
+  const frame=io.frame;
+  let captures=0;
+  io.frame=async()=>{
+    io.tone=captures++%2;
+    io.words=io.tone?[top("Rate: 51")]:[top("Rate: 42"),bottom("Other")];
+    return frame();
+  };
+  const out=await call({steps});
+  const [a,b,c,d]=out.reports;
+  assert.deepEqual(a.objects.map(row=>row.slice(1)),[["Rate","42"],["Other",null]]);
+  assert.deepEqual(b,{state:"delta",objects:[[a.objects[0][0],"Rate","51"]],removed:[a.objects[1][0]]});
+  assert.deepEqual(c,{...a,state:"delta"});
+  assert.deepEqual(d,b);
+  assert.deepEqual([out.metrics.frames,out.metrics.ocrCalls,out.metrics.reused],[4,2,2]);
+  // Revisited text belongs only to this request. A cursor can skip only
+  // its last identical sample, never recover text for an earlier screen.
+  const next=await call({since:out.cursor,steps:[{op:"sample"}]});
+  assert.deepEqual(next.reports,[c]);
+  assert.equal(next.metrics.ocrCalls,1);
+});
+
+test("empty or incomplete samples are recognized again when the same crop returns",async()=>{
+  for(const unread of [[],[top("Rate: 42"),bottom("Other")]]){
+    const {io,call}=fixture();
+    const frame=io.frame;
+    let captures=0;
+    io.frame=async()=>{
+      io.tone=captures%2;
+      io.words=captures++===0?unread:[top(io.tone?"Wait":"Recovered")];
+      return frame();
+    };
+    const out=await call({limit:1,steps:Array.from({length:3},()=>({op:"sample"}))});
+    assert.equal(out.reports[2].objects[0][1],"Recovered");
+    assert.deepEqual([out.metrics.ocrCalls,out.metrics.reused],[3,0]);
+  }
+});
+
 test("cursor isolation, exact crop and bounded expiry apply to map and compact reports",async()=>{
   const {io,call,live}=fixture();
   const region={x:22,y:15,width:120,height:60};
@@ -74,6 +115,86 @@ test("cursor isolation, exact crop and bounded expiry apply to map and compact r
   await io.wait(60000);
   assert.equal((await call({mode:"delta",since:a.cursor})).state,"expired");
   await assert.rejects(call({mode:"map",region:{...region,width:200}}),/outside/);
+});
+
+test("read-only continuations cannot duplicate a full map's input authority",async()=>{
+  const {io,call}=fixture();
+  const map=await call(),step=click(map.objects[0],"Success");
+  const run={mode:"run",since:map.cursor,steps:[step]};
+  for(const query of [{mode:"queue",steps:[{op:"sample"}]},
+    {mode:"queue",since:map.cursor,steps:[{op:"inspect",id:step.id}]},
+    {mode:"delta",since:map.cursor}]){
+    const {cursor}=await call(query);
+    assert.ok(cursor);
+    await assert.rejects(call({...run,since:cursor}),/full map/);
+    await assert.rejects(call({...run,steps:[{...step,from:cursor}]}),/absent|full map/);
+    assert.deepEqual(io.sent,[]);
+  }
+  io.onSend=action=>{if(action==="mouse-left")io.words=[bottom("Success")]};
+  assert.equal((await call(run)).state,"complete");
+  assert.deepEqual(io.sent,["hover","mouse-left"]);
+});
+
+test("unchanged pixels cannot preserve deleted bindings in compact reports",async()=>{
+  let saved={revision:0,data:null};
+  const {call,session}=fixture({
+    load:()=>structuredClone(saved),
+    commit(subject,revision,data){saved={revision:revision+1,data:structuredClone(data)};return {ok:true}}
+  });
+  const first=await call(),name="panel";
+  const source=await call({mode:"delta",since:first.cursor});
+  const bindings=[{id:first.objects[0].id,alias:"main"}];
+  assert.equal((await call({mode:"learn",since:source.cursor,name,bindings})).state,"learned");
+  const a=await call({name});
+  assert.deepEqual(a.reports[0].memory.bindings,bindings);
+  assert.equal(a.reports[0].objects[0][0],bindings[0].id);
+  assert.equal(a.metrics.ocrCalls,1);
+  saved={revision:0,data:null};
+  const b=await call({name,since:a.cursor});
+  assert.equal(b.reports[0].state,"delta");
+  assert.equal(b.reports[0].memory.state,"unknown");
+  assert.deepEqual(b.reports[0].removed,[bindings[0].id]);
+  assert.equal(typeof b.reports[0].objects[0][0],"number");
+  assert.equal(b.metrics.ocrCalls,1);
+  session.reset();
+  assert.equal((await call({name,since:b.cursor})).state,"expired");
+});
+
+test("a frame skipped when the review budget runs out is checked on continuation",async()=>{
+  const {call,io}=fixture();
+  io.words=[top("5/0")];
+  const wait=io.wait;
+  io.wait=async ms=>{await wait(ms);io.tone=1;io.words=[bottom("7/0")]};
+  const first=await call({review:1});
+  assert.equal(first.images.length,1);
+  assert.equal(first.reports[1].review,undefined);
+  const next=await call({since:first.cursor,review:1});
+  assert.equal(next.reports[0].review?.[0].reason,"uncertain");
+  assert.ok(next.reports[0].review[0].y>first.reports[0].review[0].y);
+  assert.equal(next.images.length,1);
+  assert.equal(next.metrics.reused,1);
+});
+
+test("sample reuses a complete wait report while inspect and wait still read fresh objects",async()=>{
+  const {call}=fixture();
+  const {cursor,objects:[{id}]}=await call();
+  const out=await call({mode:"queue",since:cursor,steps:[
+    {op:"inspect",id},{op:"wait",expect:{id,label:"Play"}},{op:"sample"}
+  ]});
+  assert.deepEqual(out.reports.map(r=>r.state),["inspected","unchanged","unchanged"]);
+  assert.deepEqual([out.metrics.frames,out.metrics.ocrCalls,out.metrics.reused],[3,2,1]);
+});
+
+test("clipped or sanitized OCR cannot confirm a previously mapped control",async()=>{
+  for(const unsafe of [top("Play\u202e",0),{text:"Play",bbox:{x:-1,y:8,width:43,height:12}}]){
+    const {io,call}=fixture();
+    io.words=[top("Play",0)];
+    const first=await call();
+    io.words=[unsafe];
+    const out=await call({mode:"run",since:first.cursor,steps:[click(first.objects[0],"Success")]});
+    assert.equal(out.state,"stopped");
+    assert.deepEqual(io.sent,[]);
+  }
 });
 
 test("input requires a scoped full map, exact label and fresh unambiguous hover confirmation",async()=>{
@@ -123,6 +244,20 @@ test("an unconfirmed click is never repeated or followed by more actions",async(
     assert.deepEqual(out.reports,[]);
     assert.equal(out.images,undefined);
   }
+});
+
+test("an interrupted click discards earlier review images along with the reports",async()=>{
+  const {io,call}=fixture();
+  const a=await call();
+  io.words.push(bottom("5/0"));
+  io.onSend=action=>{if(action==="mouse-left")io.lost=true};
+  const out=await call({mode:"run",since:a.cursor,review:1,steps:[
+    {op:"sample"},click(a.objects[0],"Success")
+  ]});
+  assert.deepEqual([out.state,out.reason,out.step],["stopped","Input unconfirmed",2]);
+  assert.deepEqual(io.sent,["hover","mouse-left"]);
+  assert.deepEqual(out.reports,[]);
+  assert.equal(out.images?.length??0,0);
 });
 
 test("a minimum effect timeout can still confirm two new frames",async()=>{

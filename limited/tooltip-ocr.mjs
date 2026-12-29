@@ -6,7 +6,7 @@ function luminance(frame,box){
   const chroma=Buffer.allocUnsafe(w*head);
   let overlay=0,bands=0,color=0,bright=0;
   for(let j=0;j<h;j++){
-    let first=w,last=0,neutral=0,colored=0;
+    let first=w,last=0,neutral=0,colored=0,muted=0;
     for(let i=0,k=((y+j)*frame.width+x)*4;i<w;i++,k+=4){
       const r=src[k],g=src[k+1],b=src[k+2];
       gray[j*w+i]=.3*r+.6*g+.1*b;
@@ -16,11 +16,15 @@ function luminance(frame,box){
       chroma[j*w+i]=Math.min(255,1.6*delta);
       if(high>190&&delta<18){first=Math.min(first,i);last=i;neutral++}
       if(high>190&&delta>125&&i>w*.15&&i<w*.85)colored++;
+      else if(high>150&&delta>64&&i>w*.1&&i<w*.9)muted++;
     }
     // A wide neutral overlay crossing a colored heading can be suppressed
     // using saturation. Occluded letters still need visual review.
     if(j<head&&neutral>w*.03&&last-first>w*.3&&(first<w*.1||last>w*.9)){
       overlay=j+1;bands++;color+=colored;
+      // Weaker chroma is enough only when the neutral line crosses
+      // both margins. A white label beside a colored icon is common.
+      if(first<w*.1&&last>w*.9)color+=muted;
     }
   }
   if(bands>=4&&color>w*.1)chroma.copy(gray,0,0,w*overlay);
@@ -103,13 +107,17 @@ export async function readTooltip({frame,box,sharp,ocr,language,check}){
   check();
   const words=await ocr(png,language);
   check();
+  if(!Array.isArray(words))throw Error("Invalid OCR response");
   const rows=[];
   for(const {text,bbox:b} of words){
-    if(typeof text!=="string"||!b||![b.x,b.y,b.width,b.height].every(Number.isFinite))continue;
+    // A dropped word can hide a restriction or a second matching field.
+    if(typeof text!=="string"||!b||![b.x,b.y,b.width,b.height].every(Number.isFinite)||
+       b.x<0||b.y<0||b.width<=0||b.height<=0||b.x+b.width>width||b.y+b.height>height)
+      throw Error("Invalid OCR word");
     const label=text.normalize("NFKC").replace(/[\p{C}\s]+/gu," ").trim();
     const left=Math.max(0,Math.floor(b.x*w/width)),top=Math.max(0,Math.floor(b.y*h/height));
     const right=Math.min(w,Math.ceil((b.x+b.width)*w/width)),bottom=Math.min(h,Math.ceil((b.y+b.height)*h/height));
-    if(!label||right<=left||bottom<=top)continue;
+    if(!label||right<=left||bottom<=top)throw Error("Invalid OCR word");
     const word={text:label,x:left,y:top,width:right-left,height:bottom-top};
     verify(word,gray,w);
     const mid=(top+bottom)/2;

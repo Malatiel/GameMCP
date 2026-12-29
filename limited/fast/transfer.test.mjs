@@ -68,6 +68,21 @@ run("requires a visibly occupied source to become empty",async()=>{
   assert.equal((await check({sourceAfter:await png(52,52,[19,8,7])})).sourceEmpty,false);
 });
 
+run("optional residuals describe the exact threshold without changing it",async()=>{
+  const common={empty:await png(100,10,blank),sourceBefore:await png(100,10,occupied),diagnostics:true};
+  for(const [w,ok] of [[20,true],[21,false]]){
+    const result=await check({...common,sourceAfter:await png(100,10,blank,[[0,0,w,1,[23,8,7]]])});
+    assert.equal(result.ok,ok);
+    assert.deepEqual(result.diagnostics,{diffPpm:w*1000,meanMilli:w*16});
+  }
+  for(const [level,ok] of [[7,true],[8,false]]){
+    const result=await check({...common,sourceAfter:await png(100,10,[7+level,8,7])});
+    assert.equal(result.ok,ok);
+    assert.deepEqual(result.diagnostics,{diffPpm:0,meanMilli:level*1000});
+  }
+  assert.deepEqual(await check({diagnostics:false}),success);
+});
+
 run("rejects unchanged destination, small brightness drift and scattered noise",async()=>{
   const noise=Array.from({length:60},(_,i)=>[i*13,i*7,1,1,ink]);
   for(const after of [destinationBefore,await png(832,825,[11,12,12],stack),await grid(...stack,...noise)])

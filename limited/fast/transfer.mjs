@@ -57,7 +57,7 @@ function gridDifference({data:a,width,height},{data:b}) {
   return cluster?null:"destination_unconfirmed";
 }
 
-export async function transferEvidence({sourceBefore,sourceAfter,destinationBefore,destinationAfter,empty},{sharp}) {
+export async function transferEvidence({sourceBefore,sourceAfter,destinationBefore,destinationAfter,empty,diagnostics=false},{sharp}) {
   const result={ok:false,sourceChanged:false,sourceEmpty:false,destinationChanged:false};
   let images;
   try {
@@ -74,6 +74,12 @@ export async function transferEvidence({sourceBefore,sourceAfter,destinationBefo
   result.sourceChanged=cellDifference(before,after).fraction>=0.1;
   result.sourceEmpty=remaining.fraction<=0.02&&remaining.mean<=7;
   result.destinationChanged=!gridError;
+  // Keep the unrounded values for decisions. Only the polling caller needs
+  // residuals and must see a panel transition even during source animation.
+  if(diagnostics){
+    result.diagnostics={diffPpm:Math.round(remaining.fraction*1e6),meanMilli:Math.round(remaining.mean*1000)};
+    if(gridError==="destination_transition")return {...result,reason:gridError};
+  }
   if(!looksOccupied(cellDifference(before,reference)))return {...result,reason:"source_not_occupied"};
   if(!result.sourceChanged)return {...result,reason:"source_unchanged"};
   if(!result.sourceEmpty)return {...result,reason:"source_not_empty"};

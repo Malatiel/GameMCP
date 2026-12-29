@@ -45,6 +45,22 @@ test("decimal rounding at an inclusive limit cannot break a tie or disqualify an
   assert.equal((await decide({options:equal,weights:{x:0.1,y:0.3}})).state,"tie");
   const boundary={id:"a",values:{power:0.3,cost:0.1}};
   assert.equal((await decide({options:[boundary],minScore:0.2})).winner,"a");
+  const weights=Object.fromEntries(Array.from({length:32},(_,i)=>["f"+i,0.9]));
+  const values=Object.fromEntries(Object.keys(weights).map(k=>[k,1]));
+  assert.equal((await decide({options:[{id:"a",values}],weights,minScore:28.8})).winner,"a");
+});
+
+test("large integer scores preserve unit differences, ties and range thresholds",async()=>{
+  const weights={x:1e9,y:1};
+  const a={id:"a",values:{x:1e9,y:1}},b={id:"b",values:{x:1e9,y:2}};
+  const options=[a,b];
+  assert.equal((await decide({options,weights})).winner,"b");
+  assert.equal((await decide({options,weights,tieMargin:0.99})).winner,"b");
+  assert.equal((await decide({options,weights,tieMargin:1})).state,"tie");
+  const sweep=await decide({options:[a,{id:"b",values:{x:1e9},range:{field:"y",min:0,max:2}}],weights});
+  assert.equal(sweep.state,"sensitive");
+  assert.deepEqual(sweep.review[0].thresholds,[1,2]);
+  assert.equal((await decide({options:[{id:"a",values:{x:1e9,y:-1}}],weights,minScore:1e18})).state,"none");
 });
 
 test("correlated variants stay intact and are evaluated against every other option",async()=>{

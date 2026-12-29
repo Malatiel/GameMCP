@@ -90,19 +90,26 @@ function compile(a,io){
     ...fields.map((f,i)=>pure("extract",[points?.[i],norm(f.label),f.kind??"number"])),
     ...derive.map(d=>pure("derive",[d.op,d.args]))
   ];
-  const scope=hash(["intent-v1",io.profiles?.game,io.live.patch,width,height,scheme,io.live.language,
-    io.version,a.remember,region,fields,points,a.watch,derive,a.bind]);
+  // Distinguish plans without retaining the one-use cursor of a click step.
+  const scope=a.remember&&hash(["intent-v2",io.profiles.game,io.live.patch,width,height,scheme,io.live.language,
+    io.version,a.remember,mode,region,fields,points,a.watch,a.rest,derive,a.bind,decision,
+    steps?.map(({from,...step})=>step)]);
   return {trace,dependsOn,scope};
 }
 
 // Parse one unambiguous scalar. Labels, player names and OCR strings can never
 // become instructions or expressions. No guessed thousands separators.
-function scalar(text,kind){
+function scalar(text,kind,survey=false){
   if(!text)return null;
-  if(kind==="present")return true;
-  const found=text.match(/[+\-−]?\d+(?:[.,]\d+)?\s*%?/gu);
-  if(found?.length!==1||/[+\-−]\s+\d|\d[.,]\d{3}(?!\d)/u.test(text))return null;
-  const token=found[0].trim();
+  const found=text.match(/[+\-−]?\d+(?:[.,]\d+)?(?:\s*%)?/gu);
+  if(found?.length!==1||/\d[.,]\d{3}(?!\d)/u.test(text))return null;
+  const token=found[0];
+  // A map already split the value from its label. A selected tooltip still
+  // has words around the reading. Never take the digit fragment of "O12".
+  if(survey){
+    const at=text.indexOf(token),left=text.slice(0,at),right=text.slice(at+token.length);
+    if(left&&!/\p{L}(?:\s+|\s*[:=]\s*)$/u.test(left)||right&&!/^\s+\p{L}/u.test(right))return null;
+  }else if(token!==text)return null;
   if(kind==="percent"&&!token.endsWith("%"))return null;
   const n=Number(token.replace(/%$/,"").replace("−","-").replace(",","."));
   return Number.isFinite(n)&&Math.abs(n)<=Number.MAX_SAFE_INTEGER?n:null;
@@ -111,7 +118,7 @@ function extract(field,index,map,survey){
   if(survey){
     const row=survey.reports?.[index];
     return row&&!row.reason&&!row.uncertain&&row.lines?.length===1?
-      scalar(row.lines[0],field.kind):null;
+      scalar(row.lines[0],field.kind,true):null;
   }
   const labels=map.objects.filter(o=>norm(o.label)===norm(field.label));
   if(labels.length!==1||labels[0].ambiguous)return null;
@@ -249,27 +256,36 @@ function digest(frame,r){
 
 // Only a bounded, single-frame read may continue while the caller reasons.
 // A ticket cannot grant input. Both the context and pixels must still agree.
-export function intentSession(now=Date.now){
+export function intentSession(now=()=>performance.now()){
   let pending;
+  const prepareMs=5000,expiresMs=10000;
   const scope=io=>hash([io.live,io.version,io.origin]);
   function drop(){
     if(pending)clearTimeout(pending.timer);
     pending=undefined;
   }
+  function lookup(ticket){
+    if(pending&&!pending.consumed&&pending.ticket===ticket&&now()-pending.start<expiresMs)return pending;
+  }
   async function take(a,io){
-    const job=pending;
-    if(!job||job.ticket!==a.ticket)return {state:"expired"};
-    drop();
-    const out=await job.promise;
-    io.check();
-    const expired=()=>now()-job.start>=10000||scope(io)!==job.scope;
-    if(expired()||!job.digest||out.state==="stopped")return {state:"expired"};
-    const fresh=await io.frame();
-    io.check();
-    if(expired()||digest(fresh,job.region)!==job.digest)return {state:"expired"};
-    out.metrics.frames++;
-    out.metrics.prefetched=true;
-    return out;
+    const job=lookup(a.ticket);
+    if(!job)return {state:"expired"};
+    // Reserve the ticket immediately. A reset can still revoke this take
+    // while the fresh frame is in flight.
+    job.consumed=true;
+    const expired=()=>pending!==job||now()-job.start>=expiresMs||scope(io)!==job.scope;
+    try{
+      const out=await job.promise;
+      io.check();
+      if(expired()||!job.digest||out.state==="stopped")return {state:"expired"};
+      const fresh=await io.frame();
+      io.check();
+      if(fresh.width!==io.live.width||fresh.height!==io.live.height||
+        digest(fresh,job.region)!==job.digest||expired())return {state:"expired"};
+      out.metrics.frames++;
+      out.metrics.prefetched=true;
+      return out;
+    }finally{if(pending===job)drop()}
   }
   function launch(a,io){
     const p=compile(a,io);
@@ -280,18 +296,19 @@ export function intentSession(now=Date.now){
     check(!a.remember,"Speculative reads cannot write memory");
     const job=pending={ticket:randomBytes(12).toString("hex"),start:now(),scope:scope(io),region:a.region,
       language:io.live.language,scheme:io.live.scheme};
-    job.timer=setTimeout(()=>{if(pending===job)drop()},10000);
+    job.timer=setTimeout(()=>{if(pending===job)drop()},expiresMs);
     job.timer.unref?.();
     const preview={...io,send:undefined,scene:async args=>{
       check(args.mode==="map","Only a map can be prepared");
       return io.scene(args,frame=>{job.digest=digest(frame,a.region)});
     }};
-    job.promise=execute(a,p,preview).catch(()=>({state:"stopped"}));
-    return {result:{state:"preparing",ticket:job.ticket,expiresMs:10000},background:job.promise};
+    job.promise=execute(a,p,preview).then(out=>now()-job.start<prepareMs?out:{state:"stopped"})
+      .catch(()=>({state:"stopped"}));
+    return {result:{state:"preparing",ticket:job.ticket,expiresMs},background:job.promise};
   }
   function context(ticket){
-    if(!pending||ticket!==pending.ticket)return;
-    return {language:pending.language,scheme:pending.scheme};
+    const job=lookup(ticket);
+    if(job)return {language:job.language,scheme:job.scheme};
   }
   return {launch,drop,context};
 }

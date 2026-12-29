@@ -66,6 +66,28 @@ run("group by baseline, keep signs and units, return absolute image coordinates"
   assert.deepEqual(result.uncertain,[]);
 });
 
+run("a neutral overlay crossing a muted heading is suppressed but the title still needs review",async()=>{
+  const f=frame();
+  for(let y=5;y<14;y++){
+    for(let i=0;i<12;i++){
+      ink(f,2+i,y);
+      ink(f,box.width-16+i,y);
+      const offset=4*((y+box.y)*f.width+box.x+31+i);
+      f.data.set([90,168,173,255],offset);
+    }
+  }
+  const result=await read(f,[],{ocr:async png=>{
+    const {info,data}=await sharp(png).greyscale().raw().toBuffer({resolveWithObject:true});
+    const sample=x=>data[Math.floor(9*info.height/box.height)*info.width+Math.floor(x*info.width/box.width)];
+    assert.ok(sample(37)>sample(7)+50);
+    return [word("Cargo",52,5,96),word("Weight",12,105,96)];
+  }});
+  assert.deepEqual(result.uncertain,[0]);
+  assert.equal(result.lineBoxes[0].x,box.x);
+  assert.equal(result.lineBoxes[0].width,box.width);
+  assert.equal(result.lineBoxes[0].y,box.y);
+});
+
 run("invalid regions, cancellation and blank frames never yield readings",async()=>{
   const f=frame();
   await assert.rejects(read(f,[],{box:{...box,x:-1}}),/region/i);
@@ -73,6 +95,13 @@ run("invalid regions, cancellation and blank frames never yield readings",async(
   await assert.rejects(read(f,[],{ocr:async()=>{done=true;return [word("12",0,0,20)]},
     check(){if(done)throw Error("superseded")}}),/superseded/);
   assert.deepEqual((await read(f,[])).lines,[]);
+});
+
+run("a malformed word cannot silently remove a protection marker from a valid title",async()=>{
+  const title=word("Supplies",8,8,90);
+  for(const invalid of [word("Keep",8,42,0),word("Keep",250,42,30),
+    word("Keep",224,42,30),word("Keep",8,NaN,30),word(undefined,8,42,30)])
+    await assert.rejects(read(frame(),[title,invalid]),/OCR word/);
 });
 
 const addon="./desktop-touch-engine.win32-x64-msvc.node";

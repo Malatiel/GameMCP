@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {lstatSync,realpathSync} from "node:fs";
 import {join,relative,resolve} from "node:path";
 import {DatabaseSync} from "node:sqlite";
-import {isProxy} from "node:util/types";
+import {plainJsonObject} from "./profile-store.mjs";
 
 const retention=90*86400000, maxBody=1024*1024, maxBytes=32*maxBody, maxSubjects=16;
 const application=0x474d454d, schema=1;
@@ -61,30 +61,6 @@ function init(db,readOnly,existing){
   transaction(db,verify);
 }
 
-// Check descriptors before JSON.stringify can invoke accessors or toJSON.
-// Charge a lower bound before expanding shared references. The serialized
-// UTF-8 byte count still determines the exact limit.
-function plain(value,budget={left:maxBody},depth=0){
-  budget.left-=typeof value==="string"?value.length+2:1;
-  if(budget.left<0)return false;
-  if(value===null||typeof value!=="object")
-    return depth>0&&(value===null||typeof value==="string"||typeof value==="boolean"||Number.isFinite(value));
-  if(depth>64||isProxy(value))return false;
-  const proto=Object.getPrototypeOf(value),array=Array.isArray(value);
-  if(array?(!depth||proto!==Array.prototype):(proto!==Object.prototype&&proto!==null))return false;
-  const keys=Reflect.ownKeys(value);
-  if(array&&keys.length!==value.length+1)return false;
-  for(const key of keys){
-    if(array&&key==="length")continue;
-    if(typeof key!=="string"||["__proto__","constructor","prototype","toJSON"].includes(key))return false;
-    if(array&&(!/^(0|[1-9]\d*)$/.test(key)||Number(key)>=value.length))return false;
-    if(!array)budget.left-=key.length+3;
-    const descriptor=Object.getOwnPropertyDescriptor(value,key);
-    if(!descriptor.enumerable||!plain(descriptor.value,budget,depth+1))return false;
-  }
-  return true;
-}
-
 // Binds the payload to the profile and subject to detect accidental swaps or
 // corruption. This does not authenticate edits made by the local account.
 const checksum=(game,subject,at,body)=>createHash("sha256")
@@ -107,32 +83,37 @@ export function openMemoryStore(game,{directory=join(import.meta.dirname,"profil
     if(!validNumber(stamp))throw unavailable();
     return stamp;
   }
+  function snapshot(subject){
+    const row=db.prepare("SELECT revision,updated,digest,body FROM snapshots WHERE game=? AND subject=?")
+      .get(game,subject);
+    if(!row)return;
+    const {revision,updated,digest,body}=row;
+    if(!validNumber(revision)||!revision||!validNumber(updated)||Buffer.byteLength(body)>maxBody||
+        checksum(game,subject,updated,body)!==digest)throw unavailable();
+    return row;
+  }
   function load(subject){
     if(!validKey(subject))throw unavailable();
     try{
-      const row=db.prepare("SELECT * FROM snapshots WHERE game=? AND subject=?").get(game,subject);
-      if(!row)return {revision:0,data:null};
-      const {revision,updated,digest,body}=row;
-      if(!validNumber(revision)||!revision||!validNumber(updated)||Buffer.byteLength(body)>maxBody||
-          checksum(game,subject,updated,body)!==digest)throw unavailable();
-      if(updated<=now()-retention)return {revision:0,data:null};
-      const data=JSON.parse(body);
-      if(!plain(data))throw unavailable();
-      return {revision,data};
+      const row=snapshot(subject);
+      if(!row||row.updated<=now()-retention)return {revision:0,data:null};
+      const data=JSON.parse(row.body);
+      if(!plainJsonObject(data,{left:maxBody}))throw unavailable();
+      return {revision:row.revision,data};
     }catch{throw unavailable()}
   }
   function commit(subject,expectedRevision,data){
     if(readOnly)return fail("unavailable");
     if(!validKey(subject)||!validNumber(expectedRevision))return fail("invalid");
     const budget={left:maxBody};
-    if(!plain(data,budget))return fail(budget.left<0?"quota":"invalid");
+    if(!plainJsonObject(data,budget))return fail(budget.left<0?"quota":"invalid");
     const body=JSON.stringify(data);
     if(Buffer.byteLength(body)>maxBody)return fail("quota");
     try{
       return transaction(db,()=>{
         const stamp=now(),cutoff=stamp-retention;
-        const current=db.prepare("SELECT revision,updated FROM snapshots WHERE game=? AND subject=?")
-          .get(game,subject);
+        // A changed body may retain the revision read before capture or OCR.
+        const current=snapshot(subject);
         const active=current&&current.updated>cutoff;
         if((active?current.revision:0)!==expectedRevision||current?.updated>stamp)return fail("conflict");
         if(!active){

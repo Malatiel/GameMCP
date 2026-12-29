@@ -73,6 +73,14 @@ test("one frame supports 48 changing fields without OCR",async()=>{
   assert.deepEqual(Object.values(await readSignals(list,f,guard)),Array(48).fill(0));
 });
 
+test("colour bounds use window coordinates and ignore matches outside the guard",async()=>{
+  const f=frame(),targets=new Map();
+  for(const offset of [16,40,44])f.data.set([...color.rgb,255],offset);
+  const values=await readSignals([color,signature],f,guard,{targets});
+  assert.equal(values.red,33.3);
+  assert.deepEqual([...targets],[["red",{x:2,y:2,width:2,height:1}]]);
+});
+
 test("OCR requires a unique label or a single safe integer and never returns raw text",async()=>{
   const f=frame();
   for(const [p,lines,expected] of [

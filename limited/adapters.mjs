@@ -3,6 +3,7 @@
 import {readFileSync,readdirSync,lstatSync} from "node:fs";
 import {join} from "node:path";
 const id=/^[a-z][a-z0-9-]{0,39}$/;
+const utf8=new TextDecoder("utf-8",{fatal:true});
 const only=(v,keys)=>v&&typeof v==="object"&&!Array.isArray(v)&&
   Object.keys(v).every(k=>keys.includes(k));
 const norm=s=>s.toLowerCase().replace(/\.exe$/,"");
@@ -16,11 +17,13 @@ export function adapterFor(exe,choice,dir=join(import.meta.dirname,"adapters")){
   for(const name of names){
     const path=join(dir,name),stat=lstatSync(path);
     if(!stat.isFile()||stat.size>16384||!id.test(name.slice(0,-5)))throw Error("Invalid adapter file");
-    const a=JSON.parse(readFileSync(path,"utf8").replace(/^\uFEFF/,""));
+    const a=JSON.parse(utf8.decode(readFileSync(path)));
     if(!only(a,["id","executables","language","panels"])||a.id!==name.slice(0,-5)||a.id==="generic"||
       !["en-US","ru-RU"].includes(a.language)||!Array.isArray(a.executables)||
       !a.executables.length||a.executables.length>16||a.executables.some(s=>typeof s!=="string"||
-        !/^[\p{L}\d_. -]{1,120}\.exe$/iu.test(s))||!Array.isArray(a.panels)||a.panels.length>32||
+        !/^[\p{L}\d_. -]{1,120}\.exe$/iu.test(s))||
+      new Set(a.executables.map(norm)).size!==a.executables.length||
+      !Array.isArray(a.panels)||a.panels.length>32||
       a.panels.some(p=>!only(p,["id","label"])||typeof p.id!=="string"||!id.test(p.id)||
         typeof p.label!=="string"||!/^[^\s\p{C}]{1,60}$/u.test(p.label))||
       new Set(a.panels.map(p=>p.id)).size!==a.panels.length||

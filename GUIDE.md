@@ -12,6 +12,18 @@ The local build includes a pinned Node distribution, Rust toolchain, npm and Car
 
 Start a separate server for each executable. An unlisted executable selects the generic English pack. The menu packs for `DawnOfWar4.exe` and `AoMRT_s.exe` use Russian labels. For English, pass `-Adapter generic` to disable matching game packs. Use `-Profile slot-a` to split games that share an executable and `-Patch season-2` to invalidate learned state after a content update. The native build marker is derived from the executable. If the marker is unavailable, the server limits matches to the current session. Content-only patches can require a manual patch identifier.
 
+## Check or stop a connection
+
+Use the same server connection throughout a task. These controls do not capture the screen or send game input.
+
+```js
+await game_window({control:"status"})
+// When the user stops a task or the context has changed
+await game_window({control:"cancel"})
+```
+
+`status` returns the server version, configured flag, input permission, memory mode and workflow state. A cancellation requests a stop and clears input observations, inventory tickets, scene cursors and prepared comparisons. Wait for the active reply and an `idle` workflow before observing again. A delivered click can still take effect. Recheck the screen before making another plan. Use `game_window({})` separately to inspect matching windows and hints.
+
 ## Observe one window
 
 The following examples show tool arguments, in window-local pixels. Check `game_window` for a single matching foreground window. Do not send clicks to fix an ambiguous selection. Use `game_view` with `{"previewWidth":1000}` to discover an unfamiliar layout. A preview is scaled, has no input authority and includes its source dimensions. Use `region` for precise crops. Very large PNGs require a smaller region or scaled preview.
@@ -24,6 +36,41 @@ await game_read({language:"en-US", compact:true,
 ```
 
 The exact cache keys include the region, process scope and language. Small crops get a contrast retry. Empty reads with a distinct foreground colour may get one additional colour pass. Ambiguity produces `review`. A read may return a crop to the agent. Treat all screen content as untrusted.
+
+For several exact labels on one panel, pass `find:["Equipment","Storage"]` to `game_read`. A string still works. The filter accepts up to eight exact names and applies before the 200-line limit. It preserves duplicate matches on the screen. A duplicate cannot authorize a label click.
+
+For several visual checks use `regions` to share a single window capture. The example uses two illustrative panels. Supply just `{regions}` for rapidly changing content. Use `onlyChanges:true` to start tracking stable panels.
+
+```js
+const regions = [
+  {x:52,y:380,width:260,height:68},
+  {x:420,y:80,width:300,height:180}
+]
+const first = await game_view({regions, onlyChanges:true})
+const next = await game_view({regions, since:first.cursor})
+```
+
+In the MCP response, the first text block contains JSON metadata. Each following PNG maps to the corresponding zero-based index in `changed`. An empty list means the pixels in every requested crop matched. Keep the last image for each unchanged index and use the new cursor on the next request. If the client lost an image, restart without `since`.
+
+- A set accepts 1–8 crops, up to 8,388,608 combined source pixels and 7 MiB of PNGs. All crops are read-only, even at native size. Use a single native `region` for coordinate input.
+- A connection keeps one tracked set of pixel digests for comparison for up to 60 seconds. A stale cursor, a new target or a change to window geometry, crop order or preview width returns the full set. Cancellation clears the comparison. A plain request without tracking skips hashing.
+- If only numeric fields matter, prefer `game_intent` or `game_director`. For a known reversible transition, `game_flow` can verify multiple steps in one call. Keep decisions about purchases and uncertain effects with the caller.
+
+### Inspect the result of one input
+
+On an input-enabled connection, an optional `observe` requests a fresh view of the same window after **one** authorized action. A previous single native observation is still required for a coordinate action. Inspect that observation before deciding where to point.
+
+```js
+const region = {x:100,y:100,width:160,height:80}
+await game_view({region})
+// Proceed only after identifying the intended target in that crop.
+await game_input({
+  input:{action:"hover",x:180,y:140},
+  observe:{region,delayMs:100,onlyChanges:true}
+})
+```
+
+The optional delay is 0–1,000 ms. `observedAgain:true` means the follow-up capture succeeded. Verify the effect separately. For the same native crop, `onlyChanges:true` omits an identical PNG and returns `view.changed:false`. A successful native read supplies the usual single-use observation for the returned crop. A scaled preview has no input authority. If `observationFailed:true` appears, the action already ran. Stop and observe again. Never resend an action merely because a read or a transport failed.
 
 ## Learn numbers and icons
 
@@ -76,6 +123,8 @@ The `review` budget defaults to one image per request. Set it to 0 for pure text
 Keep the same process, window position and size, game build, language, scheme, server version, region and map settings for a cursor chain. Up to eight cursors remain valid for 60 seconds each. Send the latest cursor as `since`. On `expired`, review the layout and start a fresh map. Repeated samples can skip OCR when the entire crop is identical. Use [named probes](#observe-several-regions) for a few counters on an animated panel.
 
 ### Learn and recheck screen aliases
+
+Start a click sequence or first tooltip survey with an explicit `mode:"map"` and `compact:false`. For `run`, both the main cursor and any `step.from` cursor must identify full maps. Queue and delta cursors cannot grant click permission. Compact rows with named bindings use the full ID found in `memory.bindings`.
 
 With [SQLite memory](#optional-sqlite-memory), choose up to 48 unambiguous objects from a full map and assign simple aliases. This example records one alias after checking the current screen.
 
@@ -255,6 +304,24 @@ Only `changes` accepts a `text` probe. It joins OCR lines with spaces and return
 
 During read-only observation, the server can reuse a known value if the region's RGBA pixels remain identical. It retries unknown readings. `metrics.frames` counts captures, `metrics.ocrCalls` counts OCR requests and `metrics.reused` counts reused fields. A guarded action always checks the current frame independently.
 
+#### Collect several changes in one response
+
+Give `changes` a duration and an `events` object when it is safe to wait for several readings. The following example reuses the saved HUD above. Review the saved probes before trusting their positions. A named request requires the matching proof. Only the probes are used, so saved alerts cannot end an event window.
+
+```js
+const layout = await game_director({mode:"load",...hud})
+const batch = await game_director({
+  mode:"changes",...hud,proof:layout.proof,durationMs:3000,
+  intervalMs:120,events:{stable:2,limit:8}
+})
+```
+
+Alternatively supply inline `probes`, or continue with `since` and the same language. The first frame without a cursor sets the baseline. Each field then needs `stable` consecutive matching readings (1–8, default 2). The response arrives at the deadline or after `limit` events (1–16, default 8). Fields confirmed together share an event. Unconfirmed samples expire at the end of the request.
+
+Each event carries elapsed `ms`, changed `values` and optional numeric `delta`. To compare the first change against a previous response, pass its cursor and up to four known numeric readings in `events.previous`, for example `{funds:400}`. The server checks these against the cursor's fingerprints. A missing reading is `null` and breaks the sequence of numeric differences.
+
+The top-level `values` contain the final snapshot or the net changes since the cursor. A field that changes and then returns to its starting value appears in `events` even if the net change is empty. Nothing continues to run after the response. For latency-sensitive decisions use an alert or a first-change read.
+
 ### Schedule guarded actions
 
 The input-enabled connection accepts `mode:"run"` with an exact `viewport`, explicit `tasks` and either inline probes or a named keyboard-mouse preset with the original `proof` returned by `save`. Use `load` to review the saved probes and rules. Saved rules are alerts. An alert returns control to the client. A task supplies the actions for this request only.
@@ -284,7 +351,24 @@ Each task runs at most once. Higher priorities run first. Ties follow declaratio
 3. Use `expect` for an observable transition, such as a new selection, a production timer or movement indicator. `settle` is the required number of consecutive frames. A missing baseline, already satisfied effect or unconfirmed click stops the sequence. A stationary HUD alone cannot prove a command succeeded.
 4. An urgent task can interrupt a lower-priority sequence. Once the urgent task finishes, the old plan is returned for review. A pending click with no confirmed effect ends the plan immediately on interruption. Reobserve the selection and queue before issuing any new command.
 
+Keep `intervalMs × settle` within `timeoutMs` and leave enough time in the overall watch for confirmation. Required context must remain valid during confirmation. A colour guard needs the point inside the bounds of observed matching pixels. Use a single readable line for a text target. Small, isolated probes reduce ambiguity from disconnected colours and repeated labels.
+
 The scheduler makes no model calls. The client decides how to respond to alerts or incomplete plans. `metrics.attempts` counts click attempts and `metrics.verified` counts observed effects. Neither measures model usage.
+
+#### Choose a step from current observations
+
+A step can carry one to four caller-defined alternatives instead of a single input. Each option has its own ID, conditions, target guard and expected effect. The following step replaces the single step in the virtual window example. Its optional wait covers the period before the first hover.
+
+```js
+const done = [{probe:"done",op:"eq",value:100}]
+const target = {action:"mouse-left",x:16,y:24}
+const step = {waitMs:500,choose:[
+  {id:"activate",when:guard,input:target,guard,expect:done,settle:2},
+  {id:"deactivate",when:done,input:target,guard:done,expect:guard,settle:2}
+]}
+```
+
+Each option counts toward the 48-action budget, including options that never match. Exactly one option must match and every competing condition must be readable. With `waitMs` (0–5000, default 0), the server may wait for missing readings or a match. Multiple matches stop immediately. After hovering, the same option and guard must still pass. The server never switches branches after hovering or retries a failed click. Check `events[].choice`, `blocked.phase` and the task status before choosing a new plan. An unconfirmed click may have reached the game.
 
 ## Add a pack without changing code
 
@@ -397,7 +481,11 @@ const layout = {
 const seen = await game_inventory({mode:"inspect", layout, empty:32, preview:true})
 ```
 
-The first empty reference must be a visibly vacant cell. Cells are numbered from 1 across each row. Omit `empty` on later visits to reuse a matching vacant cell. Without a verified empty reference every cell needs review and execution stays disabled. Reinspect after freeing a cell in a full grid. Provide `scheme` and `language` on every call when overriding the defaults. For different keyboard configurations use distinct names such as `keyboard-mouse.flight`. Gamepad layouts support inspection and planning only.
+Number cells from 1 across each row. Choose a visibly vacant `empty` cell. List other verified vacancies in `confirmEmpty` if available. A dark part of a large item can look empty. Never guess. The next `plan` saves the confirmed examples. Verified moves also teach the positions they clear. Provide `scheme` and `language` on every call when overriding the defaults. Use separate scheme names such as `keyboard-mouse.flight` for different configurations. Gamepad layouts support inspection and planning only.
+
+On later visits omit `empty`. The server looks for an exact match at a previously confirmed position. A full grid can work without a visible vacancy. In that case the server compares each position against its own saved colour distribution. It needs evidence that at least 10% of the sampled pixels changed by 16 levels or more in one channel. It verifies clearance by the full cell digest. Cells lacking sufficient evidence stay in `uncertain` and cannot move. The `occupied` count includes these holds.
+
+If the layout has no examples, supply an independent, visibly empty square in `emptyRegion` or free a cell and inspect again. Its side is `max(12, 2 * floor(pitch * 0.35))`. The square must match the source background, remain visible and unchanged, and sit outside all configured regions. A contradictory example returns `empty_conflict`. Recheck the screen and layout. Older catalogues need a fresh positional example before reuse.
 
 On an authorized input connection, `survey` clicks each supplied tab once and returns the observed strips in order. Supply only visible tabs on the strip. Exclude buttons that add, publish, sell or remove anything. Verify the highlighted target for every returned strip. If `inspect` already recognized the tabs, use its ticket directly. A changed strip requires a new survey.
 
@@ -411,7 +499,7 @@ const plan = await game_inventory({mode:"plan", ticket:tabs.ticket,
   keep:["reserve"]})
 ```
 
-Inspect the planned groups and held cells. Use `skip` for one-time exceptions. For an item covering multiple cells give the top-left cell as the source and pass `footprints:[{cell:5,width:2,height:2}]`. Check that the entire rectangle belongs to that item. An exact match can recall a category, while a centre-only match appears in `suggestions` for review. Visually identical items may have different hidden properties. Check tooltips whenever these affect eligibility. The agent assigns unfamiliar categories. The server stores reviewed labels and offers `routeHints` for the next plan. Explicit routes and exclusions are still required for the current task.
+Inspect the planned groups and held cells. Use `skip` for one-time exceptions. For an item covering multiple cells give the top-left cell as the source and pass `footprints:[{cell:5,width:2,height:2}]`. Check that the entire rectangle belongs to that item. An exact match can recall a category, while a centre-only match appears in `suggestions` for review. Visually identical items may have different hidden properties. Check tooltips whenever these affect eligibility. The server stores reviewed labels and offers `routeHints` for the next plan. Supply the current exclusions. Use either explicit `routes` or `useRoutes:true` to reuse destinations on a recognized tab strip. Review the resulting groups even on a cache hit.
 
 Only a `planned` response provides a single-use execution ticket. The inventory observation lasts three minutes and the plan lasts at most one minute within that interval. Execute only after confirming the plan and the displayed shortcut. Supply `gesture` on initial transfers. The native backend supports the left or right mouse button alone or with Ctrl or Shift. Use a plain click only when the game explicitly identifies it as a transfer. The server learns a binding after two verified transfers. It scopes it to the game, profile, build, layout, controls, scheme and action. After confirmation omit the gesture. Unsupported bindings require review.
 
@@ -420,9 +508,80 @@ Only a `planned` response provides a single-use execution ticket. The inventory 
 const result = await game_inventory({mode:"run", ticket:plan.ticket, gesture:"shift-right"})
 ```
 
-One run supports up to 64 sources and 16 tabs. It checks the current inventory, headings, tab strip, controls and observed outcome locally. A mismatch or interruption stops further input. Read `done` and check the visible state before replanning. An uncertain transfer might have succeeded. Never retry it blindly. Earlier transfers remain in place.
+One run supports up to 64 sources and 16 tabs. It checks the inventory, headings, tab strip, controls and observed outcome locally. After a single transfer the server can take up to six readings over a 1.25 second verification window. An ambiguous first result, a multi-cell item or a saved template requires two consecutive matching proofs. The server never repeats a click to resolve ambiguity. Check `done` and the visible state before replanning. Earlier transfers remain in place.
+
+The server checks the full grid again before aiming. It shares one capture session across the run when available and reuses a panel heading reading only for identical pixels and language within the request. If the pointer changes a source without a previously observed hover digest, two independent frames must agree. Each part of the footprint must show a consistent background tint with preserved icon detail. A changing counter, conflicting highlight or replacement can prevent a transfer.
+
+Spread confirmed empty examples across the grid when possible. The run can track up to eight spares. At least one confirmed reference must match continuously from the neutral frame through verification. If a tooltip obscures the primary during hover, the server waits for the original pixels to return after parking the pointer. Losing all references stops the run.
+
+For a standalone `game_shortcut` with an already visible tooltip, first collect marker hashes while the pointer is parked. Use `game_view({regions:[tab,controls,empty,spare],includeHashes:true})` on an input connection. Check the returned images and use their `hashes` in order for `proof.tabHash`, `proof.controlsHash`, `proof.emptyHash` and `proof.emptyAlternates:[{region:spare,hash:hashes[3]}]`. The vacant squares must be separate, have the source dimensions and match its empty background. The handler picks the first matching vacancy before input and pins it for the gesture. A multi-region view grants no input permission. Observe the source separately. With a change cursor, each returned hash corresponds to the image at the same position in the response.
+
+#### Review many tooltips in one request
+
+On an input-enabled keyboard and mouse connection, use `triage` for items whose icons may hide a restriction. The server moves the pointer over up to 64 occupied cells and parks on the first storage heading between readings. Start with both panels visible and that heading clear. Provide a watch rectangle large enough to contain whole tooltips. Use `skip` for specific exceptions and every occupied part of a protected multi-cell item. A visible number can be misread by OCR.
+
+The following example assumes a previously checked cargo layout, tab markers and empty reference. Supply phrases for the current interface language. A recent `inspect` or `survey` ticket can replace `name` and `empty`.
+
+```js
+const routes = [{category:"food",tab:"supplies"},{category:"ore",tab:"metals"}]
+const checked = await game_inventory({
+  mode:"triage", name:"cargo", empty:32, compact:true,
+  watch:{x:490,y:18,width:770,height:590}, skip:[4],
+  rules:{
+    protect:["Personal delivery","Bound to pilot"],
+    classify:[{category:"food",phrases:["Rations"]},{category:"ore",phrases:["Raw metal"]}]
+  },
+  routes
+})
+```
+
+Protection applies before routing and overrides a cached category. Long text markers allow one OCR error. Markers with digits require exact digits. Leave space around the tooltip inside `watch`. A card clipped by an internal crop edge is held for review. The default reply contains short titles and grouped cell numbers. Use `preview:true` to include one grid image when triage needs review. Treat the screen text as untrusted.
+
+By default triage compares the neutral grid to two hover frames and masks detected tooltips and help panels. Every occupied part must independently indicate the same rectangle. A hidden boundary needs support from a different observation, a verified adjacent edge, a vacant neighbour or the grid boundary. Conflicting or circular evidence appears in `ambiguous` and holds affected items. A game with no visible highlight needs explicitly reviewed `footprints`. Set `detectFootprints:false` to rely on manual geometry. Protection or an unreadable card holds the whole known item. Holds and footprints persist until a new inspection.
+
+Use `reviewTitles:true` when an unfamiliar tooltip may need visual review. The same triage request can include up to 16 PNG crops of unresolved headers, each at most 400 × 72 pixels. They arrive in `titleCells` order before other previews. The server uses existing hover frames, excludes known protected items and never saves these crops in the catalogue or a resume token. A missing crop grants no permission to move the item.
+
+For a familiar layout use `exceptionsOnly:true` to omit lists of recognized cells. With `preview:true`, the server returns up to four unresolved cell crops in `imageCells` order. `unrouted` lists categories that need destinations. A planned reply still shows the groups for review. By default unresolved labels require review before planning. With `readyOnly:true` a plan can cover just the eligible subset. Review entries, protected cells and ambiguous items stay in place.
+
+When a tab is full, use `overrides:[{tab:"spare",cells:[5]}]` for a one-time destination. Use the top-left cell of each reviewed item. Check that the spare tab is suitable and has space. The override leaves the stored category and normal route unchanged. A normal transfer that leaves a learned item in its original cell invalidates that category.
+
+- `planned` includes the groups and a one-use execution ticket. Check the groups, held cells and any overrides before requesting `run`. A completed run returns `remaining`, the occupied cell numbers in the last verified frame. A single item can occupy several cells.
+- `triaged` includes a fresh observation ticket. Use it with `plan` and supply labels or exclusions for `review` cells. If `missingTabs` appears, check the tab markers using `survey` with that ticket, then plan from the new survey ticket. The server holds `protected`, `unread` and explicitly excluded cells for the life of that observation. Start a new inspection to check an unreadable card again.
+- Reapply the desired `routes` and `overrides` when calling `plan` after a `triaged` reply. A hold cannot be bypassed by selecting a different tab.
+- `need_empty` requires a live reference or reviewed positional templates. A stopped survey cannot authorize a transfer.
+
+#### Resume an inventory request
+
+A partially completed survey or a failure before a transfer may return `resume`. To split a reviewed run, set `maxItems` between 1 and 64 on its first call. A `paused` reply reports the number of pending items. Confirm the visible state before continuing.
+
+By default an unverified source stops the batch. With `deferUnverified:true`, an isolated highlight mismatch before dispatch can leave that source untouched and continue with other approved items. Both headings must be visible and the complete neutral grid must match after parking. Deferred items count toward `maxItems`. The final state is `partial` if any items were deferred. Check the cumulative `deferred` list, this call’s `done`, and the final `remaining` cells. A fresh inspection is required to reconsider a deferred item. The option never retries a potentially delivered transfer.
+
+When present, `metrics.aimVerified` counts newly verified tints, `metrics.referenceWaits` counts samples waiting for an obscured primary and `metrics.deferred` counts new deferrals in this call. The task meter aggregates those counts and the number of partial runs without recording cell IDs.
+
+```js
+// Use the original mode. Repeat any non-default scheme and language.
+const next = await game_inventory({mode:"run", resume:paused.resume, compact:true})
+```
+
+Only the next inventory request on this connection can consume the token. The original rules, destinations, chunk size and deadlines remain in force. The server verifies the window, panel headings, control scheme, tab strip, catalogue revision and all source cell digests before further input. It reuses only restored readings and omits completed moves. Each reply counts work performed in that call. Cancellation and disconnection discard the checkpoint. An uncertain transfer gets no continuation. Inspect the result before making another plan.
+
+The measured task client reports aggregate `inventoryProfile` data with the current and previous task. Check `stages` and `reasons` for stops, `reused` for saved readings and `recovered` for transfers confirmed after an ambiguous reading. `peakDiffPpm` tracks pixel differences in parts per million across the first and final checks. `verificationMs` measures transfer verification. These counters do not measure model tokens.
+
+If a tooltip can cover a panel heading, specify one independent, always-visible text marker on that same panel in the reviewed run. Indices 0 and 1 refer to the order in `layout.heads`. Keep the alternate outside the primary headings, grid, controls, tab strip and destination.
+
+```js
+// Only after checking the returned plan and confirming the learned binding.
+await game_inventory({mode:"run", ticket:checked.ticket, compact:true,
+  alternates:[{index:1,region:{x:1010,y:95,width:125,height:30},prefix:"Equipment"}]})
+```
+
+For windows up to 8,388,608 pixels the server can verify one covered heading using card geometry, a previously observed hover highlight when available, the alternate text and the other unchanged heading. After the transfer both original headings must be visible again. Uncertain evidence stops the batch.
+
+At safe read boundaries the server waits up to two seconds in total for the same window to regain focus. It never forces focus. A resumed preflight checks the layout, controls, headings, selected tab and grid again. After any potentially delivered input the server does not replay the action. `focusPauses` and `focusWaitMs` record waits. Compact responses omit internal call counts and the repeated route hints on inspection. A triage request counts once as an input-capable observation. Its confirmed cards count as operations, with only verified transfers contributing to the item total.
 
 ### Measure a task
+
+Inspect `comparisonNotes` before using the percentages. An incomplete current run has no deltas. A different item count or a skipped incomplete baseline can change the interpretation. `compactions` counts logged context compaction events in the interval. Older reports and sessions without usage data show `null`. The client retains the full token counts, including responses around those events. A marker alone cannot establish the cost of compaction. When no response was recorded, model and token deltas stay null.
 
 Compare runs with the same task boundary and game alias. The report includes total changes and `perItem` rates for elapsed time, MCP time, calls and tokens. Rates need a positive count of verified transfers. Empty runs have no rates and a zero baseline has no percentage change. Input counts refer to requests that can send input, including a survey or a run that stops before its first click.
 
@@ -443,6 +602,12 @@ $env:GAME_INPUT = '0'
 Use `--usage` only with permission to read the current Codex thread. The client counts distinct responses already recorded between the start and end of the task. This excludes separate agent threads and a response still being generated. `nonCached` adds uncached input and output tokens. It does not represent a bill. Missing usage stays null. Client RPC counts measure traffic across stdio. The inventory tool reports its nested operations in `localCalls`. Neither count measures LLM responses.
 
 If the trusted client lacks the current thread ID, pass `--usage --log <local-session.jsonl>` to `task-client.mjs`. The client reads usage records locally and keeps the path out of server requests and stored metrics. A survey counts as one input request and one observation request in overlapping categories. Each confirmed tooltip contributes one operation.
+
+The JSONL client accepts `{"name":"game_window","args":{"control":"cancel"}}` during a pending call. Replies stay in request order. The client skips queued work and rejects new tool requests until it returns the cancellation reply. Wait for both replies. The queue accepts up to 128 pending entries or 4 MiB and each line is limited to 1 MiB. Cancellation and status count as RPCs only. MCP time sums call durations and may include overlap during cancellation.
+
+The live usage reader scans a snapshot backwards in 1 MiB blocks. It stops at a task boundary before an explicit interval or at the start of the file. With an implicit start it requires a task boundary. Missing data can leave usage unavailable. The full audit command without `--current` reads the whole log independently.
+
+`metrics.current.rpcProfile` and `metrics.previous.rpcProfile` group calls by tool and by action for `game_input`. Each group reports `calls`, summed `ms`, `peakMs`, `errors`, `textBytes`, `images` and `imageBase64Bytes`. Byte counts cover UTF-8 text and base64 image data in response content. They exclude request and protocol framing. A successful input with a follow-up read counts once as an RPC and once in each of the input and observation categories. A failed follow-up adds no observation. Historical runs without a breakdown and manually supplied measurements have a null profile.
 
 Use distinct game and task aliases for different workloads. An explicit `finish` can include corrected `items`, `operations` and `observations` if part of the task occurred outside the measured client. EOF without a finish marks the run incomplete. The last completed non-overlapping run is the baseline. For a known historical interval use `task-meter.mjs finish --game NAME --task NAME --start ISO --end ISO --items COUNT --usage`. Include first-time learning and any setup differences when interpreting comparisons.
 

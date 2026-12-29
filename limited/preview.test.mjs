@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import test from "node:test";
-import {preview} from "./preview.mjs";
+import {preview,viewSeries} from "./preview.mjs";
 
 const sharp=createRequire(new URL("./out-fast/server.mjs",import.meta.url))("sharp");
 const width=3440,height=1440;
@@ -62,4 +62,46 @@ test("previews reject malformed frames and out-of-window crops",async()=>{
   const tiny={x:0,y:0,width:1,height:1};
   await assert.rejects(preview({...tiny,data:Buffer.alloc(3)},tiny,160,sharp),/RGBA/);
   await assert.rejects(preview({...tiny,data:Buffer.alloc(4)},{...tiny,x:1},160,sharp),/exceeds window/);
+});
+
+test("view sets invalidate across processes, layout, scale and cursor replacement",async()=>{
+  const views=viewSeries(),rect={x:0,y:0,width:4,height:2};
+  const target={hwnd:10n,pid:1,started:1,rect};
+  const regions=[{...rect,width:2},{...rect,x:2,width:2}];
+  const frame={width:4,height:2,data:Buffer.alloc(32)};
+  let encoded=0;
+  const read=(since,options={},t=target)=>views.read(frame,t,{regions,onlyChanges:true,since,...options},
+    async()=>{encoded++;return Buffer.alloc(1)},()=>{});
+  const first=await read();
+  const again=await read(first.cursor);
+  assert.deepEqual(again.changed,[]);
+  assert.equal(encoded,2);
+  // Change only alpha in the last pixel of the last row.
+  frame.data[31]=1;
+  const last=await read(again.cursor);
+  assert.deepEqual(last.changed,[1]);
+  assert.equal(encoded,3);
+  assert.deepEqual((await read(first.cursor)).changed,[0,1]);
+  for(const [options,changed] of [[{previewWidth:180},{}],[{},{started:2}],[{},{pid:2}],[{},{hwnd:11n}],
+    [{},{rect:{...rect,x:1}}],[{regions:[...regions].reverse()},{}]]){
+    const {cursor}=await read();
+    assert.deepEqual((await read(cursor,options,{...target,...changed})).changed,[0,1]);
+  }
+});
+
+test("multi-view budgets and failed captures leave the last valid baseline intact",async()=>{
+  const views=viewSeries(),r={x:0,y:0,width:2,height:2};
+  const frame={width:2,height:2,data:Buffer.alloc(16)},target={hwnd:4n,pid:4,started:1,rect:r};
+  const read=(encode,guard=()=>{},since)=>views.read(frame,target,{regions:[r,r],onlyChanges:true,since},encode,guard);
+  const tiny=()=>Buffer.alloc(1);
+  const {cursor}=await read(tiny);
+  const big=Buffer.alloc(4*1024*1024);
+  await assert.rejects(read(()=>big),/transport budget/);
+  let aborted=false;
+  await assert.rejects(read(()=>{aborted=true;return tiny()},()=>{if(aborted)throw Error("Focus lost")}),/Focus lost/);
+  const large={width:2048,height:1025};
+  const areas=Array(4).fill({...large,x:0,y:0});
+  await assert.rejects(views.read({...large,data:Buffer.alloc(2048*1025*4)},target,
+    {regions:areas},()=>assert.fail("Unexpected encode"),()=>{}),/area exceeds budget/);
+  assert.deepEqual((await read(tiny,undefined,cursor)).changed,[]);
 });

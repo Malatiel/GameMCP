@@ -5,13 +5,15 @@ import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {createInterface} from "node:readline";
 
 // Use the real client and SDK in a private directory. The child only speaks
 // the stdio protocol. No native bindings, real profiles or desktop are loaded.
 const backend=`
 import {createInterface} from "node:readline";
-let calls=0;
-const tools=["game_window","game_view","game_inventory","game_memory","game_director","game_scene"].map(name=>({name,inputSchema:{type:"object"}}));
+let calls=0,active;
+const respond=(id,result)=>console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+const tools=["game_window","game_view","game_inventory","game_shortcut","game_memory","game_director","game_scene","game_input"].map(name=>({name,inputSchema:{type:"object"}}));
 for await(const line of createInterface({input:process.stdin})){
   const {id,method,params}=JSON.parse(line);
   if(id===undefined)continue;
@@ -24,15 +26,59 @@ for await(const line of createInterface({input:process.stdin})){
     const text=data=>({type:"text",text:JSON.stringify(data)});
     if(name==="game_window")result={content:[text({calls,input:process.env.GAME_INPUT,skills:process.env.GAME_SKILLS,
       exe:process.env.GAME_EXE,secret:process.env.TEST_SECRET,permission:process.permission.has("fs.write","../task-client.mjs")})]};
+    if(name==="game_window"&&args.control){
+      const cancel=args.control==="cancel";
+      result={content:[text({calls,workflow:active?(cancel?"cancelling":"running"):"idle"})]};
+      if(cancel&&active){
+        clearTimeout(active.timer);
+        if(active.finishFirst){
+          active.end("complete");
+          setTimeout(respond,20,id,{isError:true,content:[{type:"text",text:"Control unavailable"}]});
+          continue;
+        }
+        // The control reply arrives first. The workflow still owns its final report.
+        setTimeout(active.end,20,"stopped");
+        active=undefined;
+      }
+    }
     if(name==="game_view")result={content:[text({width:42}),{type:"image",mimeType:"image/png",data:"YWJj"}]};
+    if(name==="game_input")result={content:[text({ok:true})]};
+    if(name==="game_input"&&args.observe){
+      const {action}=args.input;
+      result=action==="hover"?{content:[text({observedAgain:true,action,view:{width:42}}),
+        {type:"image",mimeType:"image/png",data:"YWJj"}]}:
+        {content:[text({observedAgain:false,action,observationFailed:true})]};
+    }
     if(name==="game_director"||name==="game_scene")result={content:[text({metrics:{frames:9,verified:2}})]};
+    if(name==="game_director"&&args.hold){
+      const end=state=>{
+        active=undefined;
+        respond(id,{content:[text({state,metrics:{verified:1}})]});
+      };
+      active={end,timer:setTimeout(end,700,"complete"),finishFirst:args.finishFirst};
+      continue;
+    }
     if(name==="game_scene"&&args.mode==="survey")result={content:[text({
       state:"stopped",metrics:{frames:10,hovers:3,verified:2}
     })]};
-    if(name==="game_inventory")result={content:[text(args.mode==="run"?{state:"complete",items:4}:{state:"observed",occupied:11})]};
+    if(name==="game_inventory")result={content:[text(args.mode==="triage"?{state:"triaged",metrics:{verified:9}}:
+      args.mode==="run"?{state:"complete",items:4}:{state:"observed",occupied:11})]};
+    if(name==="game_inventory"&&args.mode==="triage"&&args.resume)result={content:[text({
+      state:"triaged",resumed:true,metrics:{verified:14,reused:12,hovers:4}
+    })]};
+    if(name==="game_inventory"&&args.mode==="run"&&args.stop)result={content:[text({
+      state:"stopped",items:1,resume:"private-resume",reason:"private ocr",
+      diagnostics:{stage:"transfer",reason:"source_not_empty",cell:6,samples:3,elapsedMs:24,diffPpm:111}
+    })]};
+    if(name==="game_inventory"&&args.mode==="run"&&args.resume)result={content:[text({
+      state:"complete",items:2,resumed:true,metrics:{samples:4,recovered:1,verificationMs:17,peakDiffPpm:200}
+    })]};
+    if(name==="game_shortcut")result={content:[text({
+      ok:false,reason:"private source path",diagnostics:{stage:"transfer",samples:1,elapsedMs:9,diffPpm:70}
+    })]};
     if(name==="game_memory")result={isError:true,content:[{type:"text",text:"Stale observation"}]};
   }
-  console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+  respond(id,result);
 }
 `;
 
@@ -63,9 +109,14 @@ function setup(t){
     let output="",errors="";
     child.stdout.on("data",chunk=>output+=chunk);
     child.stderr.on("data",chunk=>errors+=chunk);
-    for(const r of requests)child.stdin.write((typeof r==="string"?r:JSON.stringify(r))+"\n");
+    const closed=once(child,"close");
+    const send=r=>child.stdin.write((typeof r==="string"?r:JSON.stringify(r))+"\n");
+    if(typeof requests==="function"){
+      const replies=createInterface({input:child.stdout})[Symbol.asyncIterator]();
+      await requests(send,()=>replies.next());
+    }else for(const r of requests)send(r);
     if(!keepOpen)child.stdin.end();
-    const [exit]=await once(child,"close");
+    const [exit]=await closed;
     assert.equal(exit,expectedExit,errors);
     return output.trim().split("\n").map(line=>JSON.parse(line));
   };
@@ -85,9 +136,122 @@ test("JSONL requests share a restricted server and finish closes it even with st
   assert.equal(previous,null);
   assert.deepEqual([a.mcpCalls,a.items,a.operations,a.observations,a.completed,a.llmCalls],[6,8,8,4,true,null]);
   assert.deepEqual([a.mcpObservations,a.mcpInputs],[4,2]);
+  const view=a.rpcProfile.game_view;
+  assert.deepEqual([view.calls,view.images,view.textBytes,view.imageBase64Bytes],[1,1,12,4]);
   const [last]=await run([{finish:true,completed:true,items:3,operations:7,observations:2}]);
   assert.equal(last.metrics.delta.items,-5);
   assert.equal(last.metrics.delta.observations,-2);
+  assert.ok(last.metrics.comparisonNotes.includes("differentItemCounts"));
+  assert.equal(last.metrics.perItem.delta.mcpCalls,-0.75);
+});
+
+test("the task report splits input RPCs by action while keeping arguments and skipped requests out",async t=>{
+  const run=setup(t);
+  const requests=["hover","hover","mouse-right","label","text","key","wheel","private-action"]
+    .map(action=>({name:"game_input",args:{input:{action,text:"private-data"}}}));
+  const replies=await run(["bad",...requests,{name:"game_memory",args:{}},{finish:true,completed:true}]);
+  const {metrics}=replies.at(-1),m=metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpInputs,m.operations,m.mcpErrors],[9,8,6,1]);
+  assert.deepEqual(Object.fromEntries(Object.entries(m.rpcProfile).map(([k,v])=>[k,v.calls])),{
+    "game_input.hover":2,"game_input.mouse-right":1,"game_input.label":1,"game_input.text":1,
+    "game_input.key":1,"game_input.wheel":1,"game_input.other":1,game_memory:1
+  });
+  assert.equal(m.rpcProfile.game_memory.errors,1);
+  assert.doesNotMatch(JSON.stringify(metrics),/private|Stale observation/);
+});
+
+test("input with a follow-up preview counts a single RPC and only successful observations",async t=>{
+  const run=setup(t);
+  const observe={region:{x:0,y:0,width:42,height:42}};
+  const requests=["hover","mouse-left"].map(action=>({name:"game_input",args:{input:{action,x:1,y:2},observe}}));
+  const [ok,failed,last]=await run([...requests,{finish:true,completed:true}]);
+  assert.deepEqual(ok,{result:{observedAgain:true,action:"hover",view:{width:42}},images:["YWJj"]});
+  assert.equal(failed.result.observationFailed,true);
+  const m=last.metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpErrors,m.mcpInputs,m.operations,m.mcpObservations,m.observations],
+    [2,0,2,1,1,1]);
+  assert.deepEqual(Object.keys(m.rpcProfile).sort(),["game_input.hover","game_input.mouse-left"]);
+  assert.equal(m.rpcProfile["game_input.hover"].images,1);
+  assert.equal(m.rpcProfile["game_input.mouse-left"].images,0);
+});
+
+const held={name:"game_director",args:{mode:"run",hold:true}};
+const cancel={name:"game_window",args:{control:"cancel"}};
+const status={name:"game_window",args:{control:"status"}};
+const transfer={name:"game_inventory",args:{mode:"run"}};
+
+test("cancel interrupts an outstanding workflow, skips queued input and preserves reply order",async t=>{
+  const run=setup(t);
+  const replies=await run([held,transfer,"{bad",cancel,transfer,cancel,
+    {finish:true,completed:false,observations:3},transfer],true);
+  assert.equal(replies.length,7);
+  const [job,before,invalid,control,after,overlap,last]=replies;
+  assert.equal(job.result.state,"stopped");
+  assert.match(invalid.error,/Invalid task request/);
+  assert.deepEqual(control.result,{calls:2,workflow:"cancelling"});
+  for(const skipped of [before,after,overlap])assert.match(skipped.error,/cancel/i);
+  const m=last.metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpErrors,m.mcpInputs,m.mcpObservations,m.operations,m.items,m.observations,m.completed],
+    [2,0,1,0,1,0,3,false]);
+  assert.deepEqual(Object.keys(m.rpcProfile).sort(),["game_director","game_window"]);
+  assert.equal(m.rpcProfile.game_director.ms+m.rpcProfile.game_window.ms,m.mcpMs);
+});
+
+test("the client accepts fresh requests after the workflow and cancellation replies drain",async t=>{
+  const run=setup(t);
+  const [job,control,next,window,last]=await run(async(send,read)=>{
+    send(held);
+    send(cancel);
+    await read();
+    await read();
+    send(status);
+    send({name:"game_window",args:{}});
+  });
+  assert.equal(job.result.state,"stopped");
+  assert.equal(control.result.workflow,"cancelling");
+  assert.deepEqual(next.result,{calls:3,workflow:"idle"});
+  assert.equal(window.result.calls,4);
+  const m=last.metrics.current;
+  assert.deepEqual([m.completed,m.mcpCalls,m.mcpInputs,m.mcpObservations,m.observations],[false,4,1,1,1]);
+});
+
+test("a failed control preserves completed work and never releases queued input on EOF",async t=>{
+  const run=setup(t);
+  const [job,before,control,after,last]=await run([{...held,args:{...held.args,finishFirst:true}},
+    transfer,cancel,transfer]);
+  assert.equal(job.result.state,"complete");
+  assert.match(control.error,/Control unavailable/);
+  for(const skipped of [before,after])assert.match(skipped.error,/cancel/i);
+  const m=last.metrics.current;
+  assert.deepEqual([m.completed,m.mcpCalls,m.mcpInputs,m.mcpErrors,m.operations,m.items],[false,2,1,1,1,0]);
+});
+
+test("oversized lines and a full queue cannot hide cancellation or leak an unsent payload",async t=>{
+  const run=setup(t);
+  const oversized=JSON.stringify({...transfer,args:{mode:"run",note:"private"+"x".repeat(1024*1024)}});
+  const backlog=Array(260).fill(transfer);
+  const replies=await run([held,oversized+"\r",...backlog,cancel]);
+  assert.equal(replies.length,backlog.length+4);
+  assert.equal(replies[0].result.state,"stopped");
+  assert.match(replies[1].error,/Invalid task request/);
+  assert.ok(replies.slice(2,-2).every(r=>/cancel|queue full/i.test(r.error)));
+  assert.match(replies.at(-3).error,/queue full/i);
+  assert.deepEqual(replies.at(-2).result,{calls:2,workflow:"cancelling"});
+  assert.equal(replies.at(-1).metrics.current.mcpCalls,2);
+  assert.doesNotMatch(JSON.stringify(replies),/private/);
+});
+
+test("malformed controls never preempt a call and a finish boundary ignores later cancellation",async t=>{
+  const run=setup(t);
+  const replies=await run([held,{...cancel,env:{}},{...cancel,args:{...cancel.args,unexpected:true}},
+    {...cancel,args:{control:["cancel"]}},status,transfer,{finish:true,completed:true,operations:7},cancel]);
+  assert.equal(replies.length,7);
+  assert.equal(replies[0].result.state,"complete");
+  for(const r of replies.slice(1,4))assert.match(r.error,/Invalid task request/);
+  assert.deepEqual(replies[4].result,{calls:2,workflow:"idle"});
+  assert.equal(replies[5].result.items,4);
+  const m=replies[6].metrics.current;
+  assert.deepEqual([m.completed,m.mcpCalls,m.operations,m.items,m.observations],[true,3,7,4,0]);
 });
 
 test("director observations count requests separately from frames and verified inputs",async t=>{
@@ -96,6 +260,42 @@ test("director observations count requests separately from frames and verified i
   const result=await run([...requests,{finish:true,completed:true}]);
   const m=result.at(-1).metrics.current;
   assert.deepEqual([m.mcpCalls,m.mcpObservations,m.observations,m.mcpInputs,m.operations],[7,5,5,1,2]);
+});
+
+test("one inventory triage counts its verified cards but no transfers",async t=>{
+  const run=setup(t);
+  const [,last]=await run([{name:"game_inventory",args:{mode:"triage"}},{finish:true,completed:true}]);
+  const m=last.metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpObservations,m.observations,m.mcpInputs,m.operations,m.items],
+    [1,1,1,1,9,0]);
+  assert.equal(m.inventoryProfile.triage,1);
+  const [,next]=await run([{name:"game_inventory",args:{mode:"triage",resume:"checkpoint"}},
+    {finish:true,completed:true}]);
+  const {operations,inventoryProfile}=next.metrics.current;
+  assert.deepEqual([operations,inventoryProfile.reused,inventoryProfile.resumed],[2,12,1]);
+});
+
+test("the JSONL client returns checkpoints to the caller but only persists aggregate inventory diagnostics",async t=>{
+  const run=setup(t);
+  const finish={finish:true,completed:true};
+  const [stop,resume,declined,last]=await run([{name:"game_inventory",args:{mode:"run",stop:true}},
+    {name:"game_inventory",args:{mode:"run",resume:"private-resume"}},
+    {name:"game_shortcut",args:{mode:"transfer"}},finish]);
+  assert.equal(stop.result.resume,"private-resume");
+  assert.equal(resume.result.resumed,true);
+  assert.equal(declined.result.ok,false);
+  const m=last.metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpErrors,m.operations,m.items],[3,0,3,3]);
+  assert.deepEqual(m.inventoryProfile,{
+    run:2,triage:0,transfer:1,stopped:2,paused:0,resumed:1,reused:0,recovered:1,
+    samples:8,verificationMs:50,peakDiffPpm:200,
+    stages:{transfer:2},reasons:{source_not_empty:1,other:1}
+  });
+  const [rejected,next]=await run([{...finish,inventoryProfile:m.inventoryProfile},finish]);
+  assert.match(rejected.error,/Invalid task request/);
+  assert.equal(next.metrics.current.inventoryProfile,null);
+  assert.deepEqual(next.metrics.previous.inventoryProfile,m.inventoryProfile);
+  assert.doesNotMatch(JSON.stringify([last,next]),/private|resume"|ocr|cell/);
 });
 
 test("one scene queue counts as one observation regardless of the number of frames",async t=>{
@@ -129,9 +329,12 @@ test("a local usage log requires launcher opt-in and cannot be selected by a fin
   const [invalid,off]=await run([{...finish,usage:true,path:log},finish]);
   assert.match(invalid.error,/Invalid task request/);
   assert.equal(off.metrics.current.usageState,"disabled");
+  assert.equal(off.metrics.current.compactions,null);
   const [recorded]=await run([finish],false,["--usage","--log",log]);
   assert.equal(recorded.metrics.current.usageState,"recorded");
   assert.equal(recorded.metrics.current.llmCalls,0);
+  assert.equal(recorded.metrics.current.compactions,0);
+  assert.ok(recorded.metrics.comparisonNotes.includes("noRecordedResponses"));
   assert.doesNotMatch(JSON.stringify(recorded),/private\.jsonl|outside/);
 });
 
@@ -148,5 +351,8 @@ test("invalid arguments stay local, server failures are counted and EOF marks th
   assert.equal(a.completed,false);
   assert.equal(a.mcpCalls,2);
   assert.equal(a.mcpErrors,1);
-  assert.equal((await run([{finish:true,completed:true}]))[0].metrics.previous,null);
+  assert.ok(replies[6].metrics.comparisonNotes.includes("incompleteRun"));
+  const next=(await run([{finish:true,completed:true}]))[0].metrics;
+  assert.equal(next.previous,null);
+  assert.ok(next.comparisonNotes.includes("noCompletedBaseline"));
 });

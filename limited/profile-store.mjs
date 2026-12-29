@@ -5,6 +5,7 @@ import {
   unlinkSync,writeFileSync
 } from "node:fs";
 import {join,relative,resolve} from "node:path";
+import {isProxy} from "node:util/types";
 
 const limit=2*1024*1024;
 const quota=32*1024*1024;
@@ -21,18 +22,35 @@ function directoryOK(dir) {
   return stat(dir)?.isDirectory() && relative(dir,realpathSync.native(dir))==="";
 }
 
-function jsonField(key,value) {
-  if(key==="__proto__"||key==="constructor"||key==="prototype")throw Error("Invalid key");
-  if(value===null||typeof value==="string"||typeof value==="boolean"||Number.isFinite(value))return value;
-  if(typeof value==="object"&&(Array.isArray(value)||Object.getPrototypeOf(value)===Object.prototype||
-      Object.getPrototypeOf(value)===null))return value;
-  throw Error("Invalid JSON field");
+// Check descriptors before JSON.stringify can invoke accessors or toJSON.
+// Charge a lower bound before expanding shared references. The serialized
+// UTF-8 byte count still determines the exact limit for each store.
+export function plainJsonObject(value,budget,depth=0){
+  budget.left-=typeof value==="string"?value.length+2:1;
+  if(budget.left<0)return false;
+  if(value===null||typeof value!=="object")
+    return depth>0&&(value===null||typeof value==="string"||typeof value==="boolean"||Number.isFinite(value));
+  if(depth>64||isProxy(value))return false;
+  const proto=Object.getPrototypeOf(value),array=Array.isArray(value);
+  if(array?(!depth||proto!==Array.prototype):(proto!==Object.prototype&&proto!==null))return false;
+  const keys=Reflect.ownKeys(value);
+  if(array&&keys.length!==value.length+1)return false;
+  for(const key of keys){
+    if(array&&key==="length")continue;
+    if(typeof key!=="string"||["__proto__","constructor","prototype","toJSON"].includes(key))return false;
+    if(array&&(!/^(0|[1-9]\d*)$/.test(key)||Number(key)>=value.length))return false;
+    if(!array)budget.left-=key.length+3;
+    const descriptor=Object.getOwnPropertyDescriptor(value,key);
+    if(!descriptor.enumerable||!plainJsonObject(descriptor.value,budget,depth+1))return false;
+  }
+  return true;
 }
 
 function encode(game,data,nonce) {
   if(typeof nonce!=="string"||!/^[a-f0-9]{32}$/.test(nonce))throw Error("Invalid nonce");
-  const json=JSON.stringify(data,jsonField);
-  if(!json.startsWith("{")||Buffer.byteLength(json)>limit)throw Error("Invalid profile");
+  if(!plainJsonObject(data,{left:limit}))throw Error("Invalid profile");
+  const json=JSON.stringify(data);
+  if(Buffer.byteLength(json)>limit)throw Error("Profile too large");
   // The random generation prevents an old writer from winning after A -> B -> A.
   // This detects accidental damage, not malicious edits by the local account.
   const revision=hash("1:"+game+":"+nonce+":"+json);

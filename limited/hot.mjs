@@ -37,29 +37,35 @@ function snapshot(version,expected) {
     const path=join(dir,name);
     const data=read(path,1024*1024);
     hash.update(createHash("sha256").update(data).digest());
-    sources.set(pathToFileURL(path).href,data);
+    sources.set(name,data);
   }
   const digest=hash.digest("hex");
   if(expected!==undefined && digest!==expected) throw Error("Invalid fast digest");
   // Node retains the ESM graph for the process lifetime. Reuse identical builds.
   if(active?.digest===digest) return {api:active.api,version,digest};
 
-  // Every dependency gets a fresh URL. Use exactly the verified bytes, even if
-  // a file changes during loading. Only local static imports and known builtins.
+  // Node may already have the release paths cached. Give the entire graph
+  // virtual URLs keyed by the verified bytes and never resolve it from disk.
+  const graph=join(root,"verified-"+digest);
+  const entry=join(graph,"api.mjs");
+  const urls=new Map(files.map(name=>[pathToFileURL(join(graph,name)).href,sources.get(name)]));
   const hooks=registerHooks({
     resolve(spec,context,next) {
-      if(sources.has(context.parentURL) && !builtins.has(spec) &&
-          !files.some(name=>spec==="./"+name)) throw Error("Unexpected fast import");
-      return next(spec,context);
+      if(builtins.has(spec)) return next(spec,context);
+      if(spec===entry && context.parentURL===import.meta.url)
+        return {url:pathToFileURL(entry).href,format:"module",shortCircuit:true};
+      if(!urls.has(context.parentURL) || !files.some(name=>spec==="./"+name))
+        throw Error("Unexpected fast import");
+      return {url:new URL(spec,context.parentURL).href,format:"module",shortCircuit:true};
     },
     load(url,context,next) {
       if(builtins.has(url)) return next(url,context);
-      if(!sources.has(url)) throw Error("Unexpected fast source");
-      return {format:"module",source:sources.get(url),shortCircuit:true};
+      if(!urls.has(url)) throw Error("Unexpected fast source");
+      return {format:"module",source:urls.get(url),shortCircuit:true};
     }
   });
   try {
-    const api=require(join(dir,"api.mjs"));
+    const api=require(entry);
     if(!required.every(key=>typeof api[key]==="function")) throw Error("Incompatible fast API");
     return {api,version,digest};
   } finally { hooks.deregister(); }

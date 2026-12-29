@@ -3,6 +3,10 @@ import {createRequire, syncBuiltinESMExports} from "node:module";
 const require=createRequire(import.meta.url);
 if(process.platform!=="win32" || process.arch!=="x64" || process.argv.length!==2)
   throw new Error("Windows x64, stdio only; no command line options");
+// Audit mode reports the same denied permissions but does not enforce them.
+if(!process.permission || ["child","worker","fs.read","fs.write"].some(key=>process.permission.has(key)) ||
+   [...process.execArgv,process.env.NODE_OPTIONS??""].some(flag=>/--permission[-_]audit/.test(flag)))
+  throw new Error("Restricted Node permissions required. Use Start-GameMCP.ps1");
 const keep=new Set(["SYSTEMROOT","WINDIR","TEMP","TMP","LOCALAPPDATA","USERPROFILE","GAME_EXE","GAME_INPUT","GAME_FAST","GAME_MEMORY","GAME_SKILLS","GAME_PROFILE","GAME_PATCH","GAME_ADAPTER"]);
 for(const k of Object.keys(process.env))if(!keep.has(k.toUpperCase())) delete process.env[k];
 process.env.DESKTOP_TOUCH_DISABLE_KEY_LOCKER="1";

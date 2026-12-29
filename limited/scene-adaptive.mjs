@@ -1,17 +1,23 @@
 import {createHash} from "node:crypto";
-import {detectTooltip} from "./tooltip-vision.mjs";
+import {detectTooltip,hasTooltipStrokes} from "./tooltip-vision.mjs";
 import {readTooltip} from "./tooltip-ocr.mjs";
 
 const same=(a,b)=>a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height;
 const norm=s=>s.toLowerCase().replace(/\s+/gu," ").trim();
 const snapshot=({data,width,height})=>({width,height,data:Buffer.from(data)});
-function validate({watch,points,rest,region,fields},live){
-  const valid=p=>p&&Number.isSafeInteger(p.x)&&Number.isSafeInteger(p.y)&&
-    p.x>=region.x&&p.x<region.x+region.width&&p.y>=region.y&&p.y<region.y+region.height;
+// A provider can fail inside a concurrent OCR, not just during a move.
+// Only these known signals may cross the provider boundary as stop codes.
+function interruption(error){
+  if(error?.code==="GAME_MCP_BLUR")return "focus_lost";
+  if(error?.code==="ABORT_ERR"||error?.name==="AbortError"||error?.name==="TimeoutError")return "cancelled";
+}
+function validate({watch,points,rest,region,fields},live,restRegion){
+  const valid=(p,r)=>p&&Number.isSafeInteger(p.x)&&Number.isSafeInteger(p.y)&&
+    p.x>=r.x&&p.x<r.x+r.width&&p.y>=r.y&&p.y<r.y+r.height;
   if(![watch.x,watch.y,watch.width,watch.height].every(Number.isSafeInteger)||watch.x<0||watch.y<0||
     watch.width<32||watch.height<20||watch.x+watch.width>live.width||watch.y+watch.height>live.height||
     watch.width*watch.height>8388608)throw Error("Expected an in-window tooltip area up to 8 Mpx");
-  if(!points.length||points.length>12||![...points,rest].every(valid)||
+  if(!points.length||points.length>12||!points.every(p=>valid(p,region))||!valid(rest,restRegion)||
      new Set([...points,rest].map(p=>p.x+","+p.y)).size!==points.length+1)
     throw Error("Expected distinct survey and rest points inside the map");
   if(fields&&(fields.length!==points.length||fields.some(s=>!norm(s)||s.length>80)))
@@ -35,6 +41,39 @@ function exposed(a,b,r){
     if(a.data.readUInt32LE(p)===b.data.readUInt32LE(p))matches++;
   }
   return matches*12>=n;
+}
+
+// A changing overlay can cross an entire card. Ignore a residual stroke
+// only if a nearby horizontal edge was already moving between two neutral
+// frames and pixels covered by the card have returned on both sides.
+// This evidence is never consulted for card acquisition or source guards.
+function movingOverlay(box,prior,before,first,last,current){
+  const stride=before.width*4;
+  const edge=(b,i)=>b[i]+b[i+1]+b[i+2]-b[i-4]-b[i-3]-b[i-2];
+  const revealed=i=>{
+    const pixel=before.data.readUInt32LE(i);
+    return pixel===prior.data.readUInt32LE(i)&&pixel===current.data.readUInt32LE(i)&&
+      pixel!==last.data.readUInt32LE(i);
+  };
+  const samePair=(f,p)=>f.data.readUInt32LE(p)===current.data.readUInt32LE(p)&&
+    f.data.readUInt32LE(p-4)===current.data.readUInt32LE(p-4);
+  let row=-1,left,right;
+  return p=>{
+    // A surviving, identical stroke vetoes the overlay exception even
+    // when the rest of the panel has faded and motion was known nearby.
+    if(samePair(first,p)||samePair(last,p))return false;
+    const start=p-p%stride+box.x*4,end=start+box.width*4;
+    if(row!==start){
+      row=start;
+      left=start;right=end-4;
+      while(left<right&&(!revealed(left)||!revealed(left+4)))left+=4;
+      while(right>left&&(!revealed(right)||!revealed(right-4)))right-=4;
+    }
+    if(p<=left+8||p>=right-4)return false;
+    for(let i=Math.max(start+4,p-8*4);i<=Math.min(end-4,p+8*4);i+=4)
+      if(Math.abs(edge(prior.data,i)-edge(before.data,i))>=90)return true;
+    return false;
+  };
 }
 
 // Fingerprint a complete horizontal band, including whitespace where a new
@@ -80,20 +119,31 @@ const lineBand=(box,line)=>{
 
 export async function adaptiveSurvey(args,ops){
   const {watch,region,points,rest,timeoutMs=1000,fields,review}=args;
-  const {live,now,wait,send,capture,pixels,sharp,encode,metrics,digest,previous}=ops;
+  const {live,now,wait,send,pixels,sharp,encode,metrics,digest,previous}=ops;
   const streaming=()=>ops.streaming?.()===true;
   // Each successful native event yields a new owned Buffer. Test providers
   // and single-frame backends may recycle their storage.
   const freeze=frame=>streaming()?frame:snapshot(frame);
-  let interrupted=false;
+  let interrupted;
   const check=()=>{
     if(interrupted)throw Error("Survey interrupted");
-    try{ops.check()}catch(error){interrupted=true;throw error}
+    try{ops.check()}catch(error){interrupted=interruption(error)??"guard_failed";throw error}
   };
-  validate(args,live);
-  Object.assign(metrics,{hovers:0,returns:0,unread:0,corrected:0,reconfirmed:0});
+  // Inventory's post-capture check shares the reader's interruption latch.
+  const capture=()=>ops.capture(check);
+  // Inventory can park on its independently validated storage header.
+  // Normal scene surveys always use the source map for both checks.
+  const restRegion=ops.restRegion??region;
+  validate(args,live,restRegion);
+  const blocker=frame=>pixels(frame,region)!==digest?"source":
+    ops.restDigest&&pixels(frame,restRegion)!==ops.restDigest?"heading":undefined;
+  for(const k of ["hovers","returns","unread","corrected","reconfirmed"])metrics[k]??=0;
+  const startUnread=metrics.unread;
   const reports=[],images=[],proofs=[];
   const result=(state,extra)=>({state,reports,...images.length?{images}:{},...extra});
+  let stage="baseline",step=1,completed=0;
+  const stop=(reason,code,blockedBy)=>result("stopped",{step,reason,
+    diagnostics:{stage,code,completed,...(blockedBy?{blockedBy}:{})}});
   const ocr=async(...params)=>{
     check();
     metrics.ocrCalls++;
@@ -101,9 +151,11 @@ export async function adaptiveSurvey(args,ops){
     check();
     return words;
   };
-  async function inspect(index,first,last,box){
+  async function inspect(index,first,last,box,before){
     const point=index+1,prior=previous?.[index];
     if(!box)return {point,reason:"No stable tooltip"};
+    if(ops.onCard&&await ops.onCard(index,first,last,box,before)===false)
+      return {point,reason:"Unconfirmed card"};
     if(matches(prior,first,last,box,pixels)){
       metrics.reused++;
       proofs[index]=prior;
@@ -150,7 +202,7 @@ export async function adaptiveSurvey(args,ops){
     return out;
   }
 
-  let pending;
+  let pending,attempted=false;
   async function flush(){
     if(!pending)return;
     const report=await pending;
@@ -160,23 +212,39 @@ export async function adaptiveSurvey(args,ops){
     else metrics.verified++;
   }
   async function move(view,p,returning=false){
-    check();
-    if(now()-view.seen>500)throw Error("Stale target");
+    stage=returning?"return":"hover";
+    // Inventory prepares a target crop asynchronously. Recheck the original
+    // frame age and the overlapping reader's guard before dispatching input.
+    const fresh=()=>{
+      check();
+      if(now()-view.seen>500){interrupted="stale_target";throw Error("Stale target")}
+    };
+    fresh();
+    attempted=true;
+    await send({action:"hover",x:p.x,y:p.y},view.frame,fresh);
     metrics.hovers++;
     if(returning)metrics.returns++;
-    await send({action:"hover",x:p.x,y:p.y},view.frame);
     check();
   }
-  let step=1;
+  // Only an entirely unchanged hover can be retried. Never replay a
+  // click or infer a new point. Reserve enough time for two fresh frames.
+  function missedHover(before,first,last,until){
+    if(now()+180>=until||blocker(first)||blocker(last))return;
+    const key=pixels(before,watch);
+    if(pixels(first,watch)===key&&pixels(last,watch)===key&&now()+180<until)return key;
+  }
   try{
-    let source=await capture();
-    if(pixels(source.frame,region)!==digest)return result("stopped",{step,reason:"Source changed"});
-    const patch=restPatch(rest,region),anchor=pixels(source.frame,patch);
+    let source=await capture(),previousNeutral;
+    const initialBlock=blocker(source.frame);
+    if(initialBlock)return stop("Source changed","source_changed",initialBlock);
+    const patch=restPatch(rest,restRegion),anchor=pixels(source.frame,patch);
     for(const [index,point] of points.entries()){
       step=index+1;
       const before=freeze(source.frame);
       await move(source,point);
+      stage="tooltip";
       const until=now()+timeoutMs;
+      let retry=timeoutMs>=600&&!metrics.hoverRetries;
       let first,current,found;
       do{
         // Event capture requires a strictly newer QPC timestamp per frame.
@@ -188,35 +256,79 @@ export async function adaptiveSurvey(args,ops){
           if(found&&now()<until)break;
           found=undefined;
         }
+        // At most one extra hover per request, across inventory groups.
+        if(first&&retry&&now()>=until-timeoutMs/3){
+          retry=false;
+          const neutral=missedHover(before,first,current.frame,until);
+          if(neutral){
+            await flush();
+            await move(current,rest,true);
+            stage="restore";
+            await wait(streaming()?12:35);
+            const parked=await capture();
+            const changed=blocker(parked.frame)??(pixels(parked.frame,watch)!==neutral?"watch":undefined);
+            if(changed)return stop("Source not restored","source_not_restored",changed);
+            if(now()+130>=until)return stop("Insufficient time to retry hover","stale_target");
+            await move(parked,point);
+            metrics.hoverRetries=1;
+            first=undefined;
+            stage="tooltip";
+            continue;
+          }
+        }
         if(now()+(streaming()?8:60)>=until)break;
         first=freeze(current.frame);
       }while(true);
       await flush();
       check();
-      if(now()-current.seen>500||pixels(current.frame,patch)!==anchor||!exposed(before,current.frame,region))
-        return result("stopped",{step,reason:"Rest point obscured or stale"});
+      const stale=now()-current.seen>500;
+      if(stale||pixels(current.frame,patch)!==anchor||!exposed(before,current.frame,region))
+        return stop("Rest point obscured or stale",stale?"stale_target":"rest_obscured");
       const last=freeze(current.frame);
       await move(current,rest,true);
       // One outstanding OCR at most. Only immutable frames reach the reader.
       // Complete it before another OCR or the end of the request.
-      pending=inspect(index,first,last,found?.box).catch(()=>({point:index+1,reason:"Reading failed"}));
+      pending=inspect(index,first,last,found?.box,before).catch(error=>{
+        interrupted??=interruption(error);
+        return {point:index+1,reason:"Reading failed"};
+      });
+      stage="restore";
       const clearBy=now()+timeoutMs;
+      let motionFrames=0;
       do{
         await wait(streaming()?12:35);
         source=await capture();
-        if(pixels(source.frame,region)===digest)break;
+        // A floating card may outlive the highlight and lie completely
+        // outside the source. Never use its text as the next baseline.
+        const blockedBy=blocker(source.frame);
+        if(!blockedBy&&(!found||!hasTooltipStrokes(found.box,before,last,source.frame)))break;
+        const onlyMotion=!blockedBy&&previousNeutral&&!hasTooltipStrokes(found.box,before,last,source.frame,false,
+          movingOverlay(found.box,previousNeutral,before,first,last,source.frame));
+        motionFrames=onlyMotion?motionFrames+1:0;
+        if(motionFrames===3){
+          metrics.motionClears=(metrics.motionClears??0)+1;
+          break;
+        }
         if(now()+(streaming()?12:35)>=clearBy){
           await flush();
-          return result("stopped",{step,reason:"Source not restored"});
+          check();
+          return stop("Source not restored","source_not_restored",blockedBy??"tooltip");
         }
       }while(true);
+      // OCR may already have succeeded even if the neutral source did not
+      // return. Only the restored prefix can enter a private checkpoint.
+      completed=step;
+      previousNeutral=before;
     }
+    stage="read";
     await flush();
     check();
-    return result(metrics.unread?"partial":"complete",{proofs});
+    return result(metrics.unread>startUnread?"partial":"complete",{proofs});
   }catch(error){
-    if(!metrics.hovers)throw error;
+    if(!attempted&&!ops.onCard)throw error;
     await flush();
-    return result("stopped",{step,reason:"Survey interrupted"});
+    const failed=stage==="hover"||stage==="return"?"input_failed":
+      stage==="read"?"interrupted":"capture_failed";
+    return stop("Survey interrupted",interrupted??interruption(error)??failed);
   }
 }

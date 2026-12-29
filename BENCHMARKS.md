@@ -2,6 +2,80 @@
 
 The best case for this server is repeated observation of an unchanged crop. For a changing game screen the advantage depends on which regions change, how often the agent needs pixels and how much context the client sends.
 
+## Multiple panels and recurring scenes
+
+These are local measurements with Node 24.24.0 on Windows. The comparisons use the same build on each side. No model or live game participated. RPC counts, image bytes and local CPU work have different meanings. These tests cannot establish token savings or predict a full task's latency.
+
+The [stdio benchmark](limited/bench-views.mjs) reads four distinct 16 × 16 regions of a static virtual window five times. One warmup pair is excluded. The next 20 pairs alternate order. The client reconstructed all 100 panels exactly. Times include the compiled server, stdio and metadata parsing. Content bytes include text and base64 in response content JSON, excluding requests and envelopes.
+
+| Five reads | RPCs | Median | p90 | Content bytes |
+|---|---:|---:|---:|---:|
+| Separate views | 20 | 12.27 ms | 13.24 ms | 6,600 |
+| One view set per frame with change tracking | 5 | 2.66 ms | 3.04 ms | 1,441 |
+
+The [encoding replay](limited/bench-view-replay.mjs) uses two saved 560 × 378 frames, A and B. Each sequence covers five frames split into four horizontal strips or four quadrants. The benchmark rotates the three methods over 30 runs after warmup. The median includes encoding and any required hashing. Capture, RPC and verification are excluded. All 7,200 reconstructed crops matched the reference PNGs. The byte counts below cover compressed PNGs before base64 encoding.
+
+| Layout and sequence | Separate | Full set | Tracked set | PNGs, separate → tracked | PNG bytes, separate → tracked |
+|---|---:|---:|---:|---:|---:|
+| Strips AABBA | 13.67 ms | 14.56 ms | 9.08 ms | 20 → 10 | 108,784 → 57,093 |
+| Strips ABABA | 13.45 ms | 13.56 ms | 13.03 ms | 20 → 16 | 108,784 → 90,268 |
+| Quadrants AABBA | 16.20 ms | 16.53 ms | 12.40 ms | 20 → 12 | 114,259 → 69,585 |
+| Quadrants ABABA | 15.65 ms | 16.01 ms | 18.11 ms | 20 → 20 | 114,259 → 114,259 |
+
+When every quadrant changes, hashing adds work and saves no bytes. Use `game_view({regions})` for busy panels. Start with `onlyChanges:true` and continue with `since` when some panels usually stay still.
+
+For text, the [scene replay](limited/bench-scene.mjs) compares four independent compact maps against one read-only queue on ABAB. With Windows OCR in Russian, the queue used two OCR calls instead of four. Median times over eight runs were 39.58 ms and 73.53 ms respectively. All 32 reconstructed maps matched the independent readings. Agreement checks the reconstruction, and cannot establish the accuracy of the OCR itself. The recurrence optimization applies to compact queues with at least three samples. It has no effect on the default two samples.
+
+Reproduce the measurements from the checkout after the local build.
+
+```powershell
+$node = '.\limited\.work\node-v24.24.0-win-x64\node.exe'
+$a = 'limited/fixtures/desktop-meter/before.png'
+$b = 'limited/fixtures/desktop-meter/after.png'
+& $node limited/bench-views.mjs
+& $node limited/bench-view-replay.mjs
+& $node limited/bench-scene.mjs --language ru-RU --runs 8 $a $b $a $b
+```
+
+## Virtual inventory check
+
+The 0.9.0 [stdio test](limited/memory-stdio.test.mjs) starts two fresh instances of the compiled server. Both use the same virtual window, one occupied cell, one empty reference and one known tab. The fixture supplies pixels, OCR and input events. The SDK, transport, SQLite storage, classification, planning and transfer checks run locally. Both paths use compact output, the same protection rule and a separate reviewed execution request.
+
+| Path after calibration | MCP calls | JSON bytes in one run |
+|---|---:|---:|
+| Inspect, triage, plan, run, inspect | 5 | 1,332 |
+| Triage with routes, run with verified remaining cells | 2 | 705 |
+
+Both moved exactly one item and confirmed an empty inventory. Bytes include UTF-8 argument objects and text results. Timing digits can change the byte counts. The test excludes setup, tab calibration, transport framing and screenshots. It compares two ways to use the same build. There is no game or model in this test, so it cannot establish a change in gameplay latency, model calls, tokens or cost.
+
+A separate one-cell fixture starts full on each process launch. The first run uses an independent empty crop. The second loads the cleared position from SQLite, finds the new item without a visible vacancy and requires two matching confirmations. Both runs transfer one item. This fixture checks the template path across restarts and is excluded from the table.
+
+Run from the repository root after building.
+
+```powershell
+& .\limited\.work\node-v24.24.0-win-x64\node.exe --test --test-reporter=spec limited/memory-stdio.test.mjs
+```
+
+### Four transfers on one tab
+
+The [batch stdio test](limited/inventory-batch-stdio.test.mjs) starts a fresh compiled server for each run. Its [virtual window](limited/fixtures/inventory-batch-window.mjs) supplies four occupied cells, two confirmed vacancies and a single destination. The timer starts after four setup calls shared by both paths. It ends when the client receives the verified result. Each path must move each source exactly once and confirm an empty grid.
+
+| Execution and final check | Median round trip | Range over five runs | RPCs | Captures | Heading OCR calls |
+|---|---:|---:|---:|---:|---:|
+| Previous local build, batch | 1,624 ms | 1,616–1,642 ms | 1 | 17 | 10 |
+| Current build, individual transfers | 1,626 ms | 1,623–1,628 ms | 13 | 21 | 10 |
+| Current build, batch | 1,127 ms | 1,126–1,129 ms | 1 | 13 | 2 |
+
+The batch median fell by 30.6% on this fixture. Both batch builds took one execution RPC. The 13-call path uses a view, a hover with observation and a shortcut per item, then one final inspection. Returning the remaining cells directly from the batch eliminates that last call. The previous build used the same PNGs with client-side marker hashes during setup. These measurements include real waits and local transport, with simulated screen capture, input and OCR. They exclude game rendering, model responses, token use, server startup, item classification and tab changes.
+
+Run the current pair five times after building. The other scenarios in the file exercise covered references, late grid changes, item replacement and deliberate deferral.
+
+```powershell
+1..5 | ForEach-Object {
+  & .\limited\.work\node-v24.24.0-win-x64\node.exe --test --test-reporter=spec --test-name-pattern='plain|manual$' limited/inventory-batch-stdio.test.mjs
+}
+```
+
 ## Paired equipment inspection
 
 Two live pairs ran in AB then BA order on the same foreground Russian *Path of Exile 2* client at 3440 × 1440. Each run requested one predefined numeric field from each of nine equipped items. The model thread, warm stdio connection, build, coordinates and neutral pointer position were shared. All four runs returned the same nine values. The test did not cover full item descriptions, discovery of an unknown layout or trading.
@@ -151,7 +225,15 @@ One Windows run gave the following medians over five alternating pairs after war
 
 Two of the three counters remained static throughout the 1280 × 720 replay. The third changed every three frames. The background moved outside the monitored rectangles. Both watch paths reproduced all 36 readings. The new path compares raw regions with Rust before requesting OCR. The preview test compares decoded RGBA pixels against the old two-pass PNG pipeline.
 
-A separate replay tracked each new reading without a preselected alert. Polling with `sample` took 12 director calls and 5,286 bytes of JSON arguments and reports. Using [`changes`](GUIDE.md#follow-changing-values) took 5 calls and 1,299 bytes for a snapshot, three deltas and a final timeout. Both paths consumed the same 12 frames. With a known condition, a single `watch` request can already wait for an alert.
+A separate replay tracked each new reading without a preselected alert. All three paths consumed the same 12 frames. The table counts calls to the director function and serialized JSON arguments and reports before transport framing.
+
+| Director mode | Calls | OCR calls | Request bytes | Reply bytes |
+|---|---:|---:|---:|---:|
+| `sample` on each frame | 12 | 36 | 3,240 | 2,046 |
+| [`changes`](GUIDE.md#follow-changing-values) with a cursor | 5 | 6 | 615 | 684 |
+| `changes` with `events:{stable:2}` | 1 | 6 | 326 | 346 |
+
+The cursor path returns an initial snapshot, three deltas and a timeout. The event window delivers all three changes and the final values together. Each transition needs a second matching frame and changes that last a single frame are suppressed. Choose the cursor path when the first changed reading requires an immediate decision. With a known condition, a single `watch` request can wait for an alert.
 
 The frame schedule is simulated. These measurements exclude desktop capture, timer waits, protocol framing, transport, model latency and token usage. Frequently animated fields leave fewer opportunities for reuse.
 

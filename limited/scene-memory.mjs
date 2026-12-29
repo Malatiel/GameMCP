@@ -110,14 +110,19 @@ export function sceneMemory({game,store,clock=Date.now}){
     assert(saved.ok,"Scene memory changed or unavailable. Observe again.");
     return {state:"learned",bindings:bindings.map(({id,alias})=>({alias,id})),missing:[]};
   }
-  function recall({live,name,region,objects,check}){
+  // Pixels do not identify a lesson. Another connection can replace or
+  // forget it, and individual views can expire between identical samples.
+  function lookup({live,name,region,check}){
     check();
     const scope=scopeKey(game,live,name,region);
     let view;
     try{view=open().views.find(v=>v.scope===scope&&v.name===name)}
-    catch{check();return empty("stale")}
+    catch{check();return {match:()=>empty("stale")}}
     check();
-    if(!view)return empty("unknown");
+    if(!view)return {key:"unknown",match:()=>empty("unknown")};
+    return {key:digest(view),match:objects=>match(view,objects,region,check)};
+  }
+  function match(view,objects,region,check){
     const stale=()=>({...empty("stale"),missing:view.entries.map(e=>e.alias)});
     let current;
     try{current=index(game,objects,region)}catch{return stale()}
@@ -134,5 +139,5 @@ export function sceneMemory({game,store,clock=Date.now}){
     check();
     return {state:"matched",bindings:Array.from(aliases,([id,alias])=>({alias,id})),missing:[]};
   }
-  return {learn,recall};
+  return {learn,lookup,recall:args=>lookup(args).match(args.objects)};
 }
