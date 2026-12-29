@@ -1,6 +1,8 @@
 // No native handles here. Every step uses the registered MCP handlers.
+import {channel} from "node:diagnostics_channel";
 import {planRoute,uniqueLabel,matchesLabel} from "./routes.mjs";
 import {detectTooltip} from "./tooltip-vision.mjs";
+const replay=channel("gamemcp.replay");
 const rect=(x,y,width,height)=>({x,y,width,height});
 const flat=s=>s.toLowerCase().replace(/[\s.,:]/gu,"").replaceAll("ё","е");
 const ensure=(test,why)=>{if(!test)throw Error(why)};
@@ -46,8 +48,9 @@ async function coveredHeading(arg,io,index,before,first,last,unchanged){
   ensure(width*height<=8388608,"Window too large for hover verification");
   ensure(unchanged(first)&&unchanged(last),"Cell changed while aiming");
   const point={x:r.x+Math.floor(r.width/2),y:r.y+Math.floor(r.height/2)};
-  const {box}=detectTooltip({before:before.raw,first:first.raw,last:last.raw,
-    point,watch:rect(0,0,width,height)})??{};
+  const sample={before:before.raw,first:first.raw,last:last.raw,point,watch:rect(0,0,width,height)};
+  const {box}=detectTooltip(sample)??{};
+  if(replay.hasSubscribers)replay.publish({type:"tooltip",...sample,box:box??null});
   ensure(box&&overlap(box,arg.heads[index].region)&&
     ![arg.heads[1-index].region,alt.region,arg.tab,arg.controls,arg.destination,r].some(region=>overlap(box,region))&&
     Math.hypot(Math.max(box.x-point.x,point.x-box.x-box.width,0),
@@ -83,6 +86,50 @@ function independentFrames(frames){
       frames.slice(0,i).every(({data:prev})=>prev.buffer!==data.buffer||
         data.byteOffset>=prev.byteOffset+prev.length||prev.byteOffset>=data.byteOffset+data.length);
   });
+}
+
+// Compare window coordinates directly. These probes are private WGC reads,
+// never client input, cached observations or a replacement for transfer proof.
+function samePatch(a,b,r){
+  for(let y=r.y;y<r.y+r.height;y++){
+    const start=4*(y*a.width+r.x),end=start+4*r.width;
+    if(a.data.compare(b.data,start,end,start,end)!==0)return false;
+  }
+  return true;
+}
+
+// Shorten only the first post-park delay. Once the source and destination
+// have both changed (or both returned to neutral after a refused hover),
+// require another independent, identical reading. A slow or noisy stream
+// falls back to the original schedule. A fresh full check always follows.
+async function waitForRest(io,arg,before,ms,moved){
+  const base=before.raw;
+  if(!io.probe||!base||base.width*base.height>8388608)return io.wait(ms);
+  const now=()=>io.now?.()??performance.now(),until=now()+ms;
+  const cells=[io.source,arg.destination];
+  const restored=arg.heads.map(h=>h.region);
+  if(before.templateState===undefined)restored.push(arg.empty);
+  let first,readCost=0;
+  for(const delay of [24,14]){
+    // On a slow stream do not add another capture when the first one
+    // already cost more than the remaining delay could save.
+    if(now()+delay+readCost>=until)break;
+    await io.wait(delay);
+    io.check();
+    const started=now();
+    if(started+readCost>=until)break;
+    const sample=await io.probe();
+    io.check();
+    readCost=now()-started;
+    ensure(independentFrames(first?[base,first,sample]:[base,sample]),"Invalid settling frame");
+    ensure(samePatch(base,sample,arg.tab)&&samePatch(base,sample,arg.controls),"Tab or controls changed");
+    if(!restored.every(r=>samePatch(base,sample,r))||
+        !cells.every(r=>samePatch(base,sample,r)!==moved))break;
+    if(first&&cells.every(r=>samePatch(first,sample,r)))return;
+    first=sample;
+  }
+  const remaining=Math.ceil(until-now());
+  if(remaining>0)await io.wait(remaining);
 }
 
 // Only a directly requested, visually verified move can teach a shortcut.
@@ -135,7 +182,9 @@ export async function runShortcut(arg,io){
     const aimed=await io.frame();
     const covered=await checkScreen(aimed);
     const firstHash=io.hash(aimed.source);
-    const verifyTint=inventory&&io.hoverHash===undefined&&firstHash!==io.sourceHash;
+    // A prior footprint requires two independent live observations, even if
+    // the centre crop alone is unchanged or matches a previous PNG exactly.
+    const verifyTint=inventory&&(io.requireHover===true||io.hoverHash===undefined&&firstHash!==io.sourceHash);
     fastPoll=inventory&&covered<0;
     if(covered>=0)rest=1-covered;
     canPark=covered>=0||verifyTint;
@@ -177,7 +226,16 @@ export async function runShortcut(arg,io){
       if(covered>=0){
         const verify=await coveredHeading(arg,io,covered,before,aimed,second,unchanged);
         io.check();
-        await verify(await refresh());
+        const latest=await refresh();
+        await verify(latest);
+        // Label OCR adds a third frame. A stable centre may hide a changed
+        // counter or a neighbouring fragment of the same item.
+        if(verifyTint){
+          io.check();
+          ensure(independentFrames([before.raw,aimed.raw,second.raw,latest.raw])&&
+            await io.verifyHover({before:before.raw,first:second.raw,last:latest.raw})===true,
+            "Footprint changed during label checks");
+        }
       }
     }
     ensure(unchanged(aimed),"Cell changed while aiming");
@@ -191,7 +249,7 @@ export async function runShortcut(arg,io){
       try{
         io.check();
         io.park(rest);
-        await io.wait(170);
+        await waitForRest(io,arg,before,170,false);
         io.check();
         error.code="AIM_UNVERIFIED";
       }catch(parkError){error=parkError}
@@ -222,7 +280,8 @@ export async function runShortcut(arg,io){
     for(const delay of delays){
       io.check();
       if(now()+delay>=deadline)break;
-      await io.wait(delay);
+      if(inventory&&!diagnostics.samples)await waitForRest(io,arg,before,delay,true);
+      else await io.wait(delay);
       io.check();
       if(now()>=deadline)break;
       const after=await io.frame();
@@ -234,9 +293,12 @@ export async function runShortcut(arg,io){
       // A validated spare can explain a covered reference only while waiting
       // for it to clear. It cannot itself prove the move or teach a binding.
       const restoring=after.restoringReference===true;
-      ensure(restoring?inventory&&!template&&after.templateState===undefined:
+      const visible=restoring?inventory&&!template&&after.templateState===undefined:
         template?["occupied","uncertain","empty"].includes(after.templateState):
-          after.templateState===undefined&&io.hash(after.empty)===emptyHash,"Empty reference changed after transfer");
+          after.templateState===undefined&&io.hash(after.empty)===emptyHash;
+      if(replay.hasSubscribers&&!inventory&&!template&&!restoring&&after.templateState===undefined)
+        replay.publish({type:"pinned",before,after,ok:visible});
+      ensure(visible,"Empty reference changed after transfer");
       if(restoring)diagnostics.referenceWaits=(diagnostics.referenceWaits??0)+1;
       const {footprint}=after;
       if(diagnostics.samples===1)needsFootprint=footprint!==undefined;
@@ -252,6 +314,9 @@ export async function runShortcut(arg,io){
         proof=await api.transferEvidence({sourceBefore:before.source,sourceAfter:after.source,
           destinationBefore:before.destination,destinationAfter:after.destination,
           empty:template?after.source:before.empty,diagnostics:true},io);
+        // Record only the pixel comparator's result. The following guards
+        // can still veto it or require more evidence.
+        if(replay.hasSubscribers)replay.publish({type:"transfer",before,after,template,proof});
       }
       io.check();
       if(proof.ok&&footprint===false)proof={...proof,ok:false,sourceEmpty:false,reason:"source_not_empty"};

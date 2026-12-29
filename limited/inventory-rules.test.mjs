@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {z} from "./.work/source/node_modules/zod/index.js";
-import {classifyLines,ruleSchema} from "./inventory-rules.mjs";
+import {classifyLines,ruleSchema,taskRules} from "./inventory-rules.mjs";
 
 const schema=ruleSchema(z);
 const policy=schema.parse({
@@ -82,4 +82,50 @@ test("the public schema accepts bounded data only",()=>{
       [{...entry,category:"constructor"}],[{...entry,category:"__proto__"}],
       [{...entry,regex:".+"}]].map(classify=>({...policy,classify}))])
     assert.equal(schema.safeParse(data).success,false);
+});
+
+test("a category mentioned as a future result cannot identify the current object",()=>{
+  const rule={category:"gear",phrases:["Кольцо"],rows:"title"};
+  const rules={protect:["Зарезервировано"],classify:[rule]};
+  const description="Может превратиться в кольцо после обработки";
+  for(const rows of [["Заготовка",description],[description],["","Кольцо"],["Кольцо, материал"]])
+    assert.equal(classifyLines(rows,rules).state,"review",JSON.stringify(rows));
+  assert.deepEqual(classifyLines([" КОЛЬЦО ","Цена: 100"],rules),{state:"matched",category:"gear"});
+  assert.deepEqual(classifyLines(["Кольцо",description,"Зарезервировано"],rules),{state:"protected"});
+});
+
+test("the task planner safely scopes legacy phrases without mutating the caller's policy",()=>{
+  const task=schema.parse(taskRules(policy));
+  const rows=["Raw material","Can become a cutting tool"];
+  assert.deepEqual(classifyLines(rows,task),{state:"review",title:"Raw material"});
+  assert.deepEqual(classifyLines(rows,policy),{state:"matched",category:"tools"});
+  assert.deepEqual(classifyLines(["  CUTTING   tool","Consumes ore"],task),{state:"matched",category:"tools"});
+  assert.deepEqual(classifyLines(["Drill","Optional","Do not","store"],task),{state:"protected"});
+  assert.deepEqual(classifyLines(["","Drill"],task),{state:"review"});
+  assert.deepEqual(classifyLines(["Unknown\nTitle","Drill"],task),{state:"review"});
+  assert.deepEqual(taskRules({protect:["Hold"]}),{protect:["Hold"]});
+});
+
+test("category roles use 1-based original OCR rows, resolve independently and reject conflicting matches",()=>{
+  const rules=taskRules(schema.parse({protect:["Reserved"],classify:[
+    {category:"tools",phrases:["Drill"],rows:2},
+    {category:"materials",phrases:["Drill","Ore"],rows:[3,5]}
+  ]}));
+  const lookup=(...lines)=>classifyLines(lines,rules);
+  assert.deepEqual(lookup("Title","Drill"),{state:"matched",category:"tools"});
+  assert.deepEqual(lookup("Title","","Drill"),{state:"matched",category:"materials"});
+  assert.deepEqual(lookup("Title","","","Ore","Drill"),{state:"matched",category:"materials"});
+  assert.equal(lookup("Title","","","Ore").state,"review");
+  assert.equal(lookup("Drill","Description","Ore").state,"review");
+  assert.equal(lookup("Title","Uses a drill","Drill and ore").state,"review");
+  assert.equal(lookup("Drill","Description","Ore","Reserved").state,"protected");
+  assert.equal(lookup("Title","Drill",42).state,"review");
+});
+
+test("row selectors cannot be empty, repeated, outside the OCR limit or interpreted as code",()=>{
+  for(const rows of [0,-1,1.5,9,[],[1,1],[0],[129],[1.5],[1,2,3,4,5,6,7,8,9],null,
+    true,"body","1","[1,2]",{title:true}]){
+    const data={...policy,classify:[{...policy.classify[0],rows}]};
+    assert.equal(schema.safeParse(data).success,false,JSON.stringify(rows));
+  }
 });

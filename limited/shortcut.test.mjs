@@ -5,6 +5,7 @@ import {existsSync} from "node:fs";
 import {createRequire} from "node:module";
 import {runShortcut} from "./flow.mjs";
 import {sameHighlightedItem} from "./inventory-aim.mjs";
+import {createHoverProof,matchesHoverProof} from "./inventory-proof.mjs";
 import {binding,occupied,stable,transferEvidence} from "./fast/api.mjs";
 
 const root=["out-fast","out-fields-v2","out-fields"].map(dir=>new URL("./"+dir+"/server.mjs",import.meta.url))
@@ -165,6 +166,19 @@ run("a changed foreground under two identical tinted backgrounds cannot transfer
   assert.deepEqual(await f.read(),unknown);
 });
 
+run("a required footprint check cannot be bypassed by a neutral centre or matching PNG",async()=>{
+  for(const neutral of [false,true]){
+    const f=await aimedFixture();
+    const sample=neutral?f.before:f.first;
+    let checks=0;
+    await assert.rejects(f.go({hover:sample,second:{...sample,raw:copyFrame(sample.raw)},
+      override:{requireHover:true,hoverHash:hash(sample.source),verifyHover:()=>{checks++;return false}}}),
+      e=>e.beforeTap===true);
+    assert.equal(checks,neutral?0:1);
+    assert.deepEqual(f.events,["hover","park"]);
+  }
+});
+
 run("private aim evidence cannot replace another observed hash or authorize inconsistent frames",async()=>{
   const f=await aimedFixture();
   const {before,first,otherTab}=f;
@@ -204,14 +218,15 @@ run("an exact source uses the private fast path without another hover or compara
   assert.equal(result.diagnostics.elapsedMs,160);
 });
 
-run("a new highlight and a covered heading share the same two hover frames",async()=>{
+run("a covered heading rechecks the highlight using the post-OCR frame",async()=>{
   const {withCard,events,before,aimed,neutral}=await cardFixture();
   const source=await sharp(before.source).linear(1,35).png().toBuffer();
-  const second=copyFrame(aimed.raw);
+  const second=copyFrame(aimed.raw),latest=copyFrame(aimed.raw);
   const delays=[];
-  const opts={hover:{source},second:{raw:second},override:{
+  const opts={hover:{source},second:{raw:second},latest:{raw:latest},override:{
     wait:async ms=>delays.push(ms),
-    verifyHover:f=>f.before===neutral&&f.first===aimed.raw&&f.last===second
+    verifyHover:f=>f.before===neutral&&
+      (f.first===aimed.raw&&f.last===second||f.first===second&&f.last===latest)
   }};
   await assert.rejects(withCard({...opts,latest:{source:before.source}}),e=>e.beforeTap===true);
   assert.ok(!events.includes("ctrl-left"));
@@ -221,6 +236,24 @@ run("a new highlight and a covered heading share the same two hover frames",asyn
   assert.equal(ok.diagnostics.aimVerified,true);
   assert.deepEqual(delays,[85,45,70,205]);
   assert.deepEqual(events,["hover","ctrl-left","park"]);
+});
+
+run("a corner change during covered-heading OCR invalidates the last full proof before tap",async()=>{
+  const f=await cardFixture(),regions=[{x:460,y:212,width:64,height:64}],before=f.neutral,first=f.aimed.raw;
+  for(let y=212;y<276;y++)for(let x=460;x<524;x++){
+    const i=4*(y*before.width+x);
+    if(x>=472&&x<490&&y>224&&y<238)first.data[i]=before.data[i]=(x+y)%2?204:90;
+    else first.data[i+1]+=35;
+  }
+  const last=copyFrame(first),latest=copyFrame(first),p=createHoverProof({before,first,last,regions,card:f.card});
+  assert.ok(p);
+  latest.data[4*(212*before.width+460)]++;
+  const src={x:466,y:218,width:52,height:52},view=await f.clip(before,src),source=await f.clip(first,src);
+  const go=raw=>f.withCard({base:{source:view},hover:{source},second:{raw:last},latest:{raw},
+    override:{sourceHash:hash(view),requireHover:true,verifyHover:frames=>matchesHoverProof(p,{...frames,regions})}});
+  await assert.rejects(go(latest),e=>e.beforeTap===true&&/Footprint changed/.test(e.message));
+  assert.ok(!f.events.includes("ctrl-left"));
+  assert.equal((await go(copyFrame(first))).ok,true);
 });
 
 run("a temporarily hidden live reference never proves transfer until the original reappears",async()=>{
@@ -464,6 +497,92 @@ run("one conclusive post-click frame incurs no polling",async()=>{
   assert.deepEqual(result.diagnostics,{stage:"transfer",firstReason:"verified",reason:"verified",
     firstDiffPpm:0,firstMeanMilli:0,diffPpm:0,meanMilli:0,samples:1,elapsedMs:275});
   assert.deepEqual(f.events,["hover","ctrl-left","park"]);
+});
+
+// Replay WGC timing with actual PNG verification. A raw probe can save a
+// wait, but the normal frame provider still has to establish the transfer.
+async function streamingMove(f,{sequence=["after","after"],samples=[{}],delay=4,deny=false}={}){
+  const region=(x,y,width,height)=>({x,y,width,height});
+  const source=region(0,0,52,52),empty=region(52,0,52,52),destination=region(0,52,208,156);
+  const tab=region(0,208,100,14),controls=region(100,208,75,12);
+  const heads=[{region:region(0,222,100,20),prefix:"Stash"},{region:region(100,222,100,20),prefix:"Inventory"}];
+  const raster=async state=>{
+    const data=await sharp({create:{width:208,height:242,channels:4,background:"#000"}})
+      .composite([source,empty,destination,tab,controls,...heads.map(h=>h.region)]
+        .map(({x,y},i)=>({input:[state.source,state.empty,state.destination,state.tab,state.controls,...state.heads][i],
+          left:x,top:y}))).raw().toBuffer();
+    return {width:208,height:242,data};
+  };
+  const before=await raster(f.before),after=await raster(f.after);
+  const raw={before,after,tab:await raster({...f.after,tab:f.otherTab}),
+    covered:await raster({...f.after,heads:[f.before.heads[0],f.before.heads[0]]}),
+    obscured:await raster({...f.after,empty:f.before.source}),
+    shifted:await raster({...f.after,destination:await sharp(f.after.destination).flop().png().toBuffer()})};
+  const tinted=await sharp(f.before.source).linear(1,35).png().toBuffer();
+  const frames=[{...f.before,raw:before},...Array.from({length:deny?2:1},()=>({...f.before,
+    source:deny?tinted:f.before.source,raw:copyFrame(before)})),...samples.map(sample=>({...f.after,...sample}))];
+  let probes=0,clock=0;
+  const run=()=>f.move({gesture:"ctrl-left",heads,tab,controls,empty,destination},{},{
+    source,verifyHover:()=>false,now:()=>clock,wait:async ms=>{clock+=ms},
+    frame:async()=>{assert.ok(frames.length);return frames.shift()},
+    probe:async()=>{
+      assert.equal(f.events.at(-1),"park");
+      clock+=delay;
+      const current=sequence[probes++];
+      if(current==="lost")throw Error("Focus lost");
+      if(current==="reused")return before;
+      assert.ok(raw[current],"unexpected probe");
+      return copyFrame(raw[current]);
+    }
+  });
+  return {run,probes:()=>probes,elapsed:()=>clock};
+}
+
+run("a streaming inventory can settle early only after two stable reads and a fresh full proof",async()=>{
+  const f=await fixture(),fast=await streamingMove(f);
+  const result=await fast.run();
+  assert.equal(result.ok,true);
+  assert.equal(fast.probes(),2);
+  assert.equal(result.diagnostics.samples,1);
+  assert.equal(result.diagnostics.elapsedMs,116); // 70 + 24 + 14 + two 4 ms reads, formerly 160
+  assert.deepEqual(f.events,["hover","ctrl-left","park"]);
+  const late=await streamingMove(f,{samples:Array(6).fill(f.before)});
+  const unconfirmed=await late.run();
+  assert.equal(unconfirmed.ok,false);
+  assert.equal(unconfirmed.reason,"source_unchanged");
+  assert.deepEqual(await f.read(),unknown);
+  assert.equal(f.events.filter(a=>a==="ctrl-left").length,2);
+});
+
+run("an unready, changing or slow stream keeps the normal delay and cannot mask a focus or tab change",async()=>{
+  for(const options of [{sequence:["before"]},{sequence:["after","shifted"]},
+    {sequence:["covered"]},{sequence:["after","obscured"]},
+    {delay:32,sequence:["after"]},{delay:88,sequence:["after"]}]){
+    const f=await fixture(),slow=await streamingMove(f,options);
+    const result=await slow.run();
+    assert.equal(result.ok,true);
+    assert.equal(slow.probes(),options.sequence.length);
+    assert.ok(result.diagnostics.elapsedMs>=160);
+    assert.deepEqual(f.events,["hover","ctrl-left","park"]);
+  }
+  for(const stop of ["lost","tab","reused"]){
+    const f=await fixture(),cancelled=await streamingMove(f,{sequence:["after",stop]});
+    await assert.rejects(cancelled.run(),/Focus lost|Tab or controls changed|Invalid settling frame/);
+    assert.equal(cancelled.probes(),2);
+    assert.deepEqual(await f.read(),unknown);
+    assert.deepEqual(f.events,["hover","ctrl-left","park"]);
+  }
+});
+
+run("a refused aim can return early only when two neutral probes agree, without dispatch",async()=>{
+  for(const sequence of [["before","before"],["before","after"]]){
+    const f=await fixture(),move=await streamingMove(f,{sequence,deny:true});
+    await assert.rejects(move.run(),e=>e.beforeTap===true&&e.code==="AIM_UNVERIFIED");
+    assert.equal(move.probes(),2);
+    assert.equal(move.elapsed()-85-45,sequence[1]==="before"?46:170);
+    assert.deepEqual(f.events,["hover","park"]);
+    assert.deepEqual(await f.read(),unknown);
+  }
 });
 
 run("after a delayed transfer only two consecutive matching proofs teach one observation",async()=>{

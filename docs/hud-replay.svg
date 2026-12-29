@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="364" viewBox="0 0 1120 364" role="img" aria-labelledby="title desc">
+  <title id="title">Three ways to follow the same twelve synthetic frames</title>
+  <desc id="desc">The score changed three times. Sampling every frame took 12 director calls, 36 OCR calls and 5,286 JSON bytes. A cursor took 5 calls, 6 OCR calls and 1,299 bytes. Collecting stable events took 1 call, 6 OCR calls and 672 bytes.</desc>
+  <defs>
+    <g id="samples" stroke-width="2.5" stroke="#74e9ce" fill="#112639">
+      <circle r="5"/><circle cx="72" r="5"/><circle cx="144" r="5"/>
+    </g>
+  </defs>
+  <rect width="1120" height="364" rx="20" fill="#0d192c"/>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#f3f7ff">
+    <g font-family="Consolas, monospace" font-size="17" letter-spacing="1.5" fill="#86f2d8">
+      <text x="38" y="43">SCORE</text>
+      <text x="38" y="72" fill="#b9c9e2">12 FRAMES</text>
+    </g>
+    <g stroke="#2b405b" stroke-dasharray="4 5">
+      <path d="M412 28v111M628 28v111M844 28v111"/>
+    </g>
+    <path d="M232 126H412V108H628V94H844V54H1024" fill="none" stroke="#74e9ce" stroke-width="3" stroke-linejoin="round"/>
+    <use href="#samples" x="232" y="126"/>
+    <use href="#samples" x="448" y="108"/>
+    <use href="#samples" x="664" y="94"/>
+    <use href="#samples" x="880" y="54"/>
+    <g font-family="Consolas, monospace" font-size="21" fill="#afffe9" text-anchor="middle">
+      <text x="304" y="106">1,200</text>
+      <text x="520" y="88">1,350</text>
+      <text x="736" y="74">1,470</text>
+      <text x="952" y="34">1,800</text>
+    </g>
+
+    <path d="M36 156H1084" stroke="#334764"/>
+    <g font-size="18" font-weight="600" fill="#adc0dd">
+      <text x="38" y="191">Observation mode</text>
+      <text x="310" y="191">Director calls</text>
+      <text x="850" y="191" text-anchor="end">OCR calls</text>
+      <text x="1076" y="191" text-anchor="end">JSON bytes</text>
+    </g>
+    <g fill="#20334d">
+      <rect x="310" y="215" width="324" height="16" rx="5"/>
+      <rect x="310" y="261" width="324" height="16" rx="5"/>
+      <rect x="310" y="307" width="324" height="16" rx="5"/>
+    </g>
+    <rect x="310" y="215" width="324" height="16" rx="5" fill="#91abcf"/>
+    <rect x="310" y="261" width="135" height="16" rx="5" fill="#baaaff"/>
+    <rect x="310" y="307" width="27" height="16" rx="5" fill="#74e9ce"/>
+    <g font-size="22" font-weight="600">
+      <text x="38" y="230">Every frame</text>
+      <text x="38" y="276">Cursor</text>
+      <text x="38" y="322" fill="#86f2d8">Stable events</text>
+    </g>
+    <g font-family="Consolas, monospace" text-anchor="end" font-size="23">
+      <text x="695" y="230">12</text><text x="850" y="230">36</text><text x="1076" y="230">5,286</text>
+      <text x="695" y="276">5</text><text x="850" y="276">6</text><text x="1076" y="276">1,299</text>
+      <g fill="#86f2d8">
+        <text x="695" y="322">1</text><text x="850" y="322">6</text><text x="1076" y="322">672</text>
+      </g>
+    </g>
+  </g>
+</svg>

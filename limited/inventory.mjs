@@ -1,12 +1,17 @@
 // A snapshot can suggest categories. Only an explicit, reviewed plan on the
 // current connection can issue transfers. All input uses the host handlers.
 import {createHash,randomBytes} from "node:crypto";
+import {channel} from "node:diagnostics_channel";
 import {cellRegion,scanGrid,findEmpty,rememberEmpty,emptySignature,templateState,hashRegion,referenceGuard,changedCells} from "./inventory-scan.mjs";
 import {sameHighlightedItem} from "./inventory-aim.mjs";
+import {aimMemory,pendingTransfers} from "./inventory-recovery.mjs";
 import {resolveFootprints} from "./inventory-shapes.mjs";
 import {inventoryFocus} from "./inventory-focus.mjs";
-import {ruleSchema} from "./inventory-rules.mjs";
+import {ruleSchema,taskRules} from "./inventory-rules.mjs";
 import {inspectCards} from "./inventory-triage.mjs";
+import {lessonSchema} from "./inventory-lessons.mjs";
+import {spaceSchema,validateSpace,routeSpace} from "./inventory-space.mjs";
+import {startSort,mergeReview,moveKey,orderMoves,sortReport,lesson,confirmedItem} from "./inventory-sort.mjs";
 
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const token=()=>randomBytes(12).toString("hex");
@@ -25,6 +30,7 @@ const overlap=(a,b)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y
 const group=(entries,key)=>Object.fromEntries([...new Set(entries.map(key))].map(k=>[k,entries.filter(r=>key(r)===k).map(r=>r.id)]));
 const unique=list=>new Set(list).size===list.length;
 const catalogLimit=256;
+const replay=channel("gamemcp.replay");
 export function inventorySchema(z,crop,input,gestures){
   const name=z.string().refine(slug),short=z.number().int().min(0).max(32767);
   const number=z.number().int().min(1).max(256);
@@ -37,21 +43,22 @@ export function inventorySchema(z,crop,input,gestures){
   const digest=z.string().regex(/^[a-f0-9]{64}$/);
   const tab=marker.extend({strip:digest});
   const sample=z.object({hash:z.string().regex(/^[a-f0-9]{24}$/),icon:z.string().regex(/^[a-f0-9]{24}$/),
-    category:name,at:z.number().int().nonnegative()}).strict();
+    category:name,at:z.number().int().nonnegative(),visual:z.string().regex(/^v1-[A-Za-z0-9_-]{32}$/).optional()}).strict();
   const cellHash=z.string().regex(/^[a-f0-9]{24}$/);
   const stored=z.object({schema:z.literal(1),scope:digest,layout,at:z.number().int().nonnegative(),
     controls:digest,tabs:z.array(tab).max(16),items:z.array(sample).max(catalogLimit),
-    routes:routes.optional(),emptyHash:cellHash.optional(),
+    routes:routes.optional(),lessons:lessonSchema(z).optional(),emptyHash:cellHash.optional(),
     emptyHashes:z.array(cellHash.nullable()).max(256).optional(),
     emptySignatures:z.array(z.string().regex(/^[A-Za-z0-9+/]{20}$/).nullable()).max(256).optional()
   }).strict().refine(v=>[v.emptyHashes,v.emptySignatures].every(a=>!a||a.length===v.layout.grid.columns*v.layout.grid.rows)&&
     (!v.emptySignatures||v.emptySignatures.every((value,i)=>!value||v.emptyHashes?.[i])));
   const batch=z.array(number).min(1).max(256);
-  const request=z.object({mode:z.enum(input?["inspect","survey","triage","plan","run"]:["inspect","plan"]),
+  const request=z.object({mode:z.enum(input?["inspect","survey","triage","plan","run","sort","review","execute"]:["inspect","plan"]),
     layout:layout.optional(),name:name.optional(),empty:number.optional(),preview:z.boolean().optional(),
     compact:z.boolean().optional(),emptyRegion:crop.optional(),confirmEmpty:batch.optional(),
     exceptionsOnly:z.boolean().optional(),useRoutes:z.boolean().optional(),readyOnly:z.boolean().optional(),
-    ...(input?{rules:ruleSchema(z).optional(),watch:crop.optional(),
+    ...(input?{rules:ruleSchema(z).optional(),watch:crop.optional(),cells:batch.optional(),
+      space:z.array(spaceSchema(z)).min(1).max(16).optional(),
       resume:cellHash.optional(),maxItems:number.max(64).optional(),detectFootprints:z.boolean().optional(),
       deferUnverified:z.boolean().optional(),reviewTitles:z.boolean().optional(),
       timeoutMs:z.number().int().min(400).max(1200).optional()}:{}),
@@ -274,8 +281,19 @@ export function planCells(cells,{labels=[],routes=[],keep=[],skip=[],footprints=
 
 export function inventorySession({game,store,stored,clock=Date.now}){
   const subject=hash("inventory-v1/"+game).slice(0,24);
-  let snapshot,plan,pending,generation=0;
-  function reset(){generation++;snapshot=plan=pending=undefined}
+  const aims=aimMemory(clock),blockedMoves=pendingTransfers();
+  let snapshot,plan,pending,expiry,generation=0;
+  function reset(){generation++;clearTimeout(expiry);aims.clear();blockedMoves.clear();snapshot=plan=pending=undefined}
+  // An idle connection should also discard the transient atlas and OCR when
+  // the original observation expires. A review never renews its lifetime.
+  function expireSort(s){
+    clearTimeout(expiry);
+    const deadline=s.at+180000;
+    expiry=setTimeout(()=>{
+      if(snapshot===s)snapshot=undefined;
+      if(pending?.s===s)pending=undefined;
+    },Math.max(1,deadline-clock())).unref();
+  }
   function checkpoint(s,arg,progress){
     const resume=token();
     pending={resume,s,arg,...progress};
@@ -312,6 +330,7 @@ export function inventorySession({game,store,stored,clock=Date.now}){
     const views=[stored.parse(s.cache),...s.views.filter(v=>v.scope!==s.cache.scope||v.layout.name!==s.cache.layout.name)].slice(0,8);
     const res=store.commit(subject,s.revision,{schema:1,views});
     ensure(res.ok,"Catalogue changed or unavailable. Inspect again.");
+    aims.committed(s,res.revision);
     s.revision=res.revision;
     s.views=views;
     s.dirty=false;
@@ -426,6 +445,7 @@ export function inventorySession({game,store,stored,clock=Date.now}){
     const ticket=token();
     const data={schema:1,scope:identity(live),layout,at:same?cache.at:clock(),controls:first.controls,tabs,items:known};
     if(tabs.length&&cache?.routes)data.routes=cache.routes;
+    if(tabs.length&&cache?.lessons)data.lessons=cache.lessons;
     if(grid.emptyHashes)Object.assign(data,{emptyHashes:grid.emptyHashes,emptySignatures:grid.emptySignatures});
     const dirty=learnEmpty(data,cells,confirmed,first.frame);
     const external=arg.emptyRegion,externalHash=external?hash(await io.clip(first.frame,external)):undefined;
@@ -434,7 +454,13 @@ export function inventorySession({game,store,stored,clock=Date.now}){
     io.assertActive();
     snapshot={ticket,cache:data,views,revision,cells,grid,strip:first.strip,scope:live.scope,at:clock(),
       origin:JSON.stringify(io.origin),skip:uncertain,dirty,external,externalHash};
+    const restored=aims.restore(snapshot,first.frame);
+    const pendingCells=blockedMoves.review(snapshot);
+    snapshot.skip=[...new Set([...uncertain,...pendingCells])];
+    snapshot.recovering=!!(restored||pendingCells.length);
     return {state:"observed",name:layout.name,ticket,empty:grid.empty,occupied:occupied.length,
+      ...(pendingCells.length?{pendingCells}:{}),
+      ...(restored?{restoredProofs:restored}:{}),
       ...(arg.exceptionsOnly?{recognized:occupied.length-review.length}:{known:group(occupied.filter(c=>c.category),c=>c.category)}),
       review,...(uncertain.length?{uncertain}:{}),...(!arg.compact&&!arg.exceptionsOnly?{
         suggestions:group(unknown.filter(c=>c.hint),c=>c.hint),routeHints:data.routes}:{}),
@@ -453,6 +479,9 @@ export function inventorySession({game,store,stored,clock=Date.now}){
     const routing=["routes","useRoutes","readyOnly","keep","skip","footprints","overrides"];
     const fields={inspect:["layout","name",...calibration,"preview","exceptionsOnly"],survey:["ticket","tabs"],
       triage:["ticket","name",...calibration,"rules","watch",...routing,"timeoutMs","preview","reviewTitles","detectFootprints","resume","exceptionsOnly"],
+      sort:["ticket","name",...calibration,"rules","watch","routes","useRoutes","keep","skip","footprints","timeoutMs","resume","preview"],
+      review:["ticket","cells","timeoutMs","watch"],
+      execute:["ticket","labels","skip","overrides","readyOnly","space","gesture","alternates","maxItems","resume"],
       plan:["ticket","labels",...routing,"exceptionsOnly"],run:["ticket","gesture","alternates","resume","maxItems","deferUnverified"]};
     const {mode}=arg;
     ensure(Object.hasOwn(fields,mode)&&Object.keys(arg).every(k=>["mode","language","scheme","compact",...fields[mode]].includes(k)),
@@ -465,13 +494,16 @@ export function inventorySession({game,store,stored,clock=Date.now}){
         "Invalid continuation. Inspect again.");
       arg=resume.arg;
     }
-    const selected=resume?.selected??plan;
+    let selected=resume?.selected??plan;
     plan=undefined;
-    if(mode==="inspect"){snapshot=undefined;return inspect(arg,io)}
-    if(mode==="triage"&&!resume){
+    if(mode==="inspect"){clearTimeout(expiry);snapshot=undefined;return inspect(arg,io)}
+    const sorting=mode==="sort"||mode==="review";
+    if((mode==="triage"||mode==="sort")&&!resume){
+      aims.clear();
       ensure(arg.rules&&arg.watch,"Supply tooltip area and protection rules");
       if(!arg.ticket){
         ensure(arg.name,"Specify the reviewed layout name or inspection ticket");
+        clearTimeout(expiry);
         snapshot=undefined;
         const fresh=await inspect({...arg,preview:false},io);
         if(fresh.state!=="observed")return fresh;
@@ -484,34 +516,56 @@ export function inventorySession({game,store,stored,clock=Date.now}){
     const {layout}=s.cache;
     if(mode!=="plan")ensure(io.input&&/^keyboard-mouse(?:\.|$)/.test(io.live.scheme),"Keyboard and mouse input required");
     if(mode!=="run")ensure(arg.ticket===s.ticket,"Observation ticket mismatch");
+    if(mode==="review"||mode==="execute")ensure(s.job,"Expected a current sort ticket");
+    if(s.job&&!resume)ensure(mode==="review"||mode==="execute","Finish or inspect again before changing workflows");
+    if(mode==="sort"&&!resume){
+      arg={...arg,rules:taskRules(arg.rules),useRoutes:arg.useRoutes??!arg.routes};
+    }
     if(arg.useRoutes&&!resume){
       ensure(!arg.routes,"Use either remembered or explicit routes");
       const keep=policyFor(s,arg).keep;
       arg={...arg,routes:(s.cache.routes??[]).filter(r=>!keep.includes(r.category))};
     }
-    if(mode==="triage"){
-      ensure(!s.triaged,"Inspect again before a new survey");
+    if(mode==="triage"||sorting){
+      const revisiting=mode==="review";
+      ensure(!s.triaged||revisiting,"Inspect again before a new survey");
       if(!s.grid.empty&&!s.grid.emptySignatures?.some(Boolean))return {state:"need_empty"};
-      const policy=policyFor(s,arg);
+      if(revisiting){
+        const job=s.job,ids=arg.cells??job.retry;
+        ensure(job.round<3&&ids.length&&unique(ids)&&ids.every(id=>job.retry.includes(id)),
+          "Only unresolved cells can be reviewed, at most twice");
+        const w=arg.watch??job.watch,old=job.watch;
+        ensure(w.x<=old.x&&w.y<=old.y&&w.x+w.width>=old.x+old.width&&w.y+w.height>=old.y+old.height,
+          "Cannot narrow the review area");
+        arg={...arg,cells:ids,rules:job.rules,watch:w,timeoutMs:arg.timeoutMs??job.timeoutMs,routes:job.routes};
+      }
+      const policy=revisiting?{...s.job.base}:policyFor(s,arg);
       let {parts,covered,sources,held}=sourcesFor(s,policy);
       const route=routeMap(arg.routes,policy.keep);
       const once=overrideMap(arg.overrides,id=>s.cells[id-1]?.occupied&&!held.has(id)&&
         (!covered.has(id)||parts.has(id)));
       const destinations=[...new Set([...route.values(),...once.values()])];
       const missingTabs=destinations.filter(id=>!s.cache.tabs.some(t=>t.id===id));
-      const targets=s.cells.filter(c=>c.occupied&&!held.has(c.id));
+      const targets=s.cells.filter(c=>c.occupied&&!held.has(c.id)&&(!revisiting||arg.cells.includes(c.id)));
       ensure(targets.length<=64,"Limit one survey to 64 cells");
       snapshot=undefined;
       const first=await checkGrid(s,io);
       current(s,io);
+      if(sorting&&!s.job){
+        s.job=startSort(s,first.frame,arg,{...policy});
+        expireSort(s);
+        s.job.missingTabs=missingTabs;
+        s.job.routes=s.job.routes.filter(r=>!missingTabs.includes(r.tab));
+      }
       const detectFootprints=arg.detectFootprints!==false;
       const out=await inspectCards({cells:targets,region:area(layout),restRegion:layout.heads[0].region,
-        grid:s.grid,detectFootprints,collectTitles:arg.reviewTitles,prior:resume?.prior,
+        grid:s.grid,detectFootprints,footprints:policy.footprints,collectTitles:arg.reviewTitles,
+        collectAtlas:sorting,preview:s.job?.preview,prior:resume?.prior,
         initial:first.frame,rules:arg.rules,watch:arg.watch,timeoutMs:arg.timeoutMs},io);
       const resumed=resume?{resumed:true}:{};
       if(out.state==="stopped"){
         const {readings,...report}=out;
-        const safe=readings.length&&startedIn===generation&&clock()-s.at<180000&&
+        const safe=!revisiting&&readings.length&&startedIn===generation&&clock()-s.at<180000&&
           !["cancelled","source_changed","guard_failed"].includes(out.diagnostics.code);
         return {...report,...resumed,...(safe?checkpoint(s,arg,{prior:readings}):{})};
       }
@@ -523,12 +577,18 @@ export function inventorySession({game,store,stored,clock=Date.now}){
         const prior=out.readings.filter(r=>r.state!=="unread");
         return {state:"stopped",reason:"Inventory capture interrupted",metrics:out.metrics,...resumed,
           diagnostics:{stage:"restore",code:"capture_failed",completed:prior.length,remaining:targets.length-prior.length},
-          ...(prior.length?checkpoint(s,arg,{prior}):{})};
+          ...(!revisiting&&prior.length?checkpoint(s,arg,{prior}):{})};
       }
       current(s,io);
+      if(sorting){
+        mergeReview(s.job,out);
+        out.readings=s.job.readings;
+        s.job.watch=arg.watch;
+      }
       let ambiguous=[];
       if(detectFootprints){
-        const found=resolveFootprints({grid:s.grid,cells:s.cells,readings:out.readings,footprints:policy.footprints,skip:[...held]});
+        const geometry=s.job?.conflictingShapes.length?[...s.job.conflictingShapes,...out.readings]:out.readings;
+        const found=resolveFootprints({grid:s.grid,cells:s.cells,readings:geometry,footprints:policy.footprints,skip:[...held]});
         const unresolved=out.readings.filter(r=>r.ambiguousHighlight&&!covered.has(r.id)).map(r=>r.id);
         ambiguous=[...new Set([...found.ambiguous,...unresolved])].filter(id=>s.cells[id-1]?.occupied&&!held.has(id));
         policy.footprints=found.footprints;
@@ -544,6 +604,13 @@ export function inventorySession({game,store,stored,clock=Date.now}){
       const uncertain=s.cells.filter(c=>c.state==="uncertain").map(c=>c.id);
       const info={protected:protectedIds,unread,metrics:out.metrics,...resumed,...(uncertain.length?{uncertain}:{}),
         ...(ambiguous.length?{ambiguous}:{}),...(policy.footprints.length?{footprints:policy.footprints}:{})};
+      if(sorting){
+        if(protectedIds.length&&s.cache.tabs.length)save(s,io);
+        const compiled=planCells(s.cells,{...policy,routes:s.job.routes},s.cache.tabs);
+        const result=await sortReport(s,io,compiled,info,sources,clock(),last.frame);
+        current(s,io);
+        return {...result,...(s.job.missingTabs.length?{missingTabs:s.job.missingTabs}:{})};
+      }
       const blocked=[...once.keys()].some(id=>held.has(id)||covered.has(id)&&!parts.has(id));
       if(destinations.length&&!missingTabs.length&&(!review.length&&!unread.length||arg.readyOnly)&&!blocked){
         const prepared=preparePlan(s,io,arg,policy,true);
@@ -563,6 +630,7 @@ export function inventorySession({game,store,stored,clock=Date.now}){
         ...(arg.exceptionsOnly&&Object.keys(unrouted).length?{unrouted}:{})};
     }
     if(mode==="survey"){
+      aims.clear();
       ensure(arg.tabs?.length,"Supply visible tab positions");
       validate(layout,io.live,arg.tabs,[],s.external);
       const tabs=[],images=[];
@@ -576,6 +644,7 @@ export function inventorySession({game,store,stored,clock=Date.now}){
       current(s,io);
       s.cache.tabs=tabs;
       delete s.cache.routes;
+      delete s.cache.lessons;
       s.cache.at=clock();
       s.ticket=token();
       snapshot=s;
@@ -585,6 +654,36 @@ export function inventorySession({game,store,stored,clock=Date.now}){
       await checkGrid(s,io);
       current(s,io);
       return preparePlan(s,io,arg,policyFor(s,arg));
+    }
+    if(mode==="execute"&&!resume){
+      validate(layout,io.live,s.cache.tabs,arg.alternates,s.external);
+      if(arg.space)validateSpace(arg.space,s.cache.tabs,layout.destination);
+      const policy=policyFor(s,arg);
+      const compiled=planCells(s.cells,{...arg,...policy,routes:s.job.routes},s.cache.tabs);
+      const {moves,review,held}=compiled;
+      const kept=new Set([...(arg.skip??[]),...(arg.labels??[]).filter(l=>policy.keep.includes(l.category)).flatMap(l=>l.cells)]);
+      const blocked=s.job.retry.filter(id=>held.includes(id)&&!kept.has(id));
+      if(((review.length||blocked.length)&&!arg.readyOnly)||!moves.length)
+        return {state:review.length||blocked.length?"review":"empty",review,held,blocked,ticket:s.ticket};
+      ensure(moves.length<=64,"Limit one plan to 64 occupied cells");
+      // Reuse the validated survey, not an item dictionary supplied at dispatch.
+      // Freeze the plan before any input. A consumed ticket cannot be replayed.
+      snapshot=undefined;
+      orderMoves(s,moves,clock());
+      aims.start(s,moves);
+      const same=new Map();
+      s.job.conflicts=new Set(held.map(id=>s.cells[id-1].hash));
+      for(const m of moves){
+        const key=s.cells[m.id-1].hash;
+        if(same.has(key)&&same.get(key)!==m.category)s.job.conflicts.add(key);
+        same.set(key,m.category);
+      }
+      s.job.crops.clear();
+      s.job.readings=[];
+      s.job.hints.clear();
+      selected={ticket:s.ticket,at:clock(),moves,unresolved:[...review,...blocked],
+        references:new Map(),exceptions:[],rerouted:[]};
+      arg={...arg,deferUnverified:true};
     }
     ensure(selected&&selected.ticket===arg.ticket&&clock()>=selected.at&&clock()-selected.at<60000,"Plan expired or already used");
     validate(layout,io.live,s.cache.tabs,arg.alternates,s.external);
@@ -602,13 +701,22 @@ export function inventorySession({game,store,stored,clock=Date.now}){
       if(d.reason==="verified"&&d.firstReason&&d.firstReason!=="verified")metrics.recovered++;
     };
     const report=()=>({done,items:done.length,elapsedMs:clock()-started,metrics,...(deferred.length?{deferred}:{}),...(resume?{resumed:true}:{}),
+      ...(selected.unresolved?.length?{unresolved:selected.unresolved}:{}),
+      ...(selected.exceptions?.length?{exceptions:selected.exceptions}:{}),
+      ...(selected.rerouted?.length?{rerouted:selected.rerouted}:{}),
       transferMs:timings.reduce((n,t)=>n+t,0),...io.focus.stats()});
+    const defer=(m,reason)=>{
+      deferred.push(m.id);
+      metrics.deferred=(metrics.deferred??0)+1;
+      selected.exceptions?.push({id:m.id,reason});
+      lesson(s,m,reason,clock());
+    };
     const scope={scheme:io.live.scheme,action:layout.binding.action,
       context:"ui."+hash(JSON.stringify([s.cache.scope,layout,s.cache.controls])).slice(0,28)};
     // Never extend a plan's original deadline, or put already dispatched
     // transfers back on the queue. A token contains no externally usable state.
     const carry=()=>checkpoint(s,arg,{deferred,selected:{...selected,moves:selected.moves.slice(advanced())}});
-    let active,attempt=false,dispatched=false,stage="binding",diagnostics,code;
+    let active,activeMove,attempt=false,dispatched=false,stage="binding",diagnostics,code;
     try{
       let bound=await io.focus.read(()=>io.call("game_shortcut",{mode:"lookup",...scope}));
       ensure(bound.state==="confirmed"||arg.gesture,"Confirm the displayed shortcut first");
@@ -618,15 +726,24 @@ export function inventorySession({game,store,stored,clock=Date.now}){
       stage="grid";
       let checked=await checkGrid(s,io);
       current(s,io);
-      for(const [index,m] of selected.moves.entries()){
+      if(s.job?.routes.length){
+        const saved=new Map((s.cache.routes??[]).map(r=>[r.category,r]));
+        for(const route of s.job.routes)saved.set(route.category,route);
+        s.cache.routes=[...saved.values()].slice(-64);
+        s.dirty=true;
+      }
+      for(const [index,planned] of selected.moves.entries()){
+        let m=planned;
+        activeMove=m;
         active=m.id;
         diagnostics=code=undefined;
         stage="tab";
-        const tab=s.cache.tabs.find(t=>t.id===m.tab);
+        let tab=s.cache.tabs.find(t=>t.id===m.tab);
         const selectedFrame=await select(s,io,tab,checked);
         checked=undefined;
         stage="source";
-        const c=s.cells[m.id-1],before=clock();
+        const aim=aims.choose(s,m);
+        const c=aim?.cell??s.cells[m.id-1],before=clock();
         ensure(c.state==="occupied","Source occupancy unconfirmed");
         const slots=m.slots??[m.id];
         const footprint=slots.length>1?async frame=>{
@@ -636,11 +753,34 @@ export function inventorySession({game,store,stored,clock=Date.now}){
           return hash(slots.map(id=>current[id-1].hash).join(""));
         }:undefined;
         const template=!s.grid.empty?frame=>templateState(frame,s.grid,c.col,c.row,
-          s.grid.emptyHashes[m.id-1],s.grid.emptySignatures[m.id-1]):undefined;
+          s.grid.emptyHashes[c.id-1],s.grid.emptySignatures[c.id-1]):undefined;
         const empty=reference?.region??s.external??c.region;
+        let now=m.recheck?await checkGrid(s,io):selectedFrame??await checkGrid(s,io,false);
+        const spec=arg.space?.find(r=>r.tab===m.tab);
+        if(spec){
+          const route=await routeSpace({space:arg.space,tabs:s.cache.tabs,destination:layout.destination,
+            tab,now,footprint:moveKey(s,m),references:selected.references,select:async other=>{
+              stage="tab";
+              const next=await select(s,io,other);
+              stage="source";
+              return next;
+            }});
+          if(route.room!=="fits"){
+            checked=await checkGrid(s,io);
+            current(s,io);
+            defer(m,"space_"+route.room);
+            if(advanced()===arg.maxItems)break;
+            continue;
+          }
+          if(route.tab.id!==tab.id){
+            tab=route.tab;
+            now=route.now;
+            m={...m,tab:tab.id,override:true};
+            activeMove=m;
+          }
+        }
         const proof={empty,heads:layout.heads,destination:layout.destination,controls:layout.controls,controlsHash:s.cache.controls,
           tab:layout.tab,tabHash:tab.strip,language:io.live.language,...(arg.alternates?{alternates:arg.alternates}:{})};
-        const now=selectedFrame??await checkGrid(s,io,false);
         const regions=slots.map(id=>{
           const part=s.cells[id-1];
           return hashRegion(s.grid,part.col,part.row);
@@ -648,7 +788,13 @@ export function inventorySession({game,store,stored,clock=Date.now}){
         const hooks={
           verifyNeutral:raw=>!changedCells(raw,s.grid,s.cells).length,
           reference:s.grid.empty?referenceGuard({frame:now.frame,grid:s.grid,cells:s.cells,hashes:s.cache.emptyHashes}):undefined,
-          verifyHover:frames=>sameHighlightedItem({...frames,regions})
+          requireHover:!!aim,
+          verifyHover:frames=>{
+            if(aim&&!aim.current())return false;
+            const expected=aim?aim.verify(frames):sameHighlightedItem({...frames,regions});
+            if(replay.hasSubscribers)replay.publish({type:"aim",...frames,regions,expected,proof:aim?.proof});
+            return expected;
+          }
         };
         const png=await io.clip(now.frame,c.region);
         if(io.observe)io.observe(c.region,png);
@@ -665,6 +811,8 @@ export function inventorySession({game,store,stored,clock=Date.now}){
           out=await io.call("game_shortcut",{mode:"transfer",...scope,proof,
             ...(bound.state==="confirmed"?{}:{gesture:arg.gesture})},c.hoverHash,()=>{
               beforeTransfer();
+              ensure(!aim||aim.current(),"Expired inventory proof. Inspect again.");
+              aims.discard(m);
               dispatched=true;
             },template,footprint,hooks);
         }catch(error){
@@ -675,12 +823,12 @@ export function inventorySession({game,store,stored,clock=Date.now}){
           stage="grid";
           checked=await checkGrid(s,io);
           current(s,io);
-          deferred.push(m.id);
-          metrics.deferred=(metrics.deferred??0)+1;
+          defer(m,"aim_unverified");
           if(advanced()===arg.maxItems)break;
           continue;
         }
         diagnostics=out.diagnostics;
+        aims.discard(m);
         record(diagnostics);
         if(!out.ok)code=out.reason;
         // A refusal is not evidence that an item belongs in this tab.
@@ -702,12 +850,19 @@ export function inventorySession({game,store,stored,clock=Date.now}){
         code="source_not_empty";
         ensure(slots.every(id=>cells[id-1].state==="empty"),"Source footprint not cleared");
         done.push(m.id);
+        if(aim){
+          const used=s.job?"surveyProofs":"restoredProofs";
+          metrics[used]=(metrics[used]??0)+1;
+          if(c.id!==m.id)metrics.alternatePoints=(metrics.alternatePoints??0)+1;
+        }
+        if(m.tab!==planned.tab)selected.rerouted.push({id:m.id,tab:m.tab});
         timings.push(clock()-before);
         attempt=false;
         code="source_changed";
         ensure(cells.every((v,i)=>slots.includes(i+1)||s.cells[i].hash===v.hash),
           "Unexpected inventory change");
         code=undefined;
+        confirmedItem(s,m,clock());
         s.dirty=learnEmpty(s.cache,cells,slots,after.frame)||s.dirty;
         for(const slot of slots)s.cells[slot-1]={...cells[slot-1],id:slot};
         if(advanced()===arg.maxItems)break;
@@ -721,14 +876,24 @@ export function inventorySession({game,store,stored,clock=Date.now}){
       if(s.dirty)save(s,io);
       if(advanced()<selected.moves.length)
         return {state:"paused",pending:selected.moves.length-advanced(),...report(),...carry()};
-      return {state:deferred.length?"partial":"complete",remaining:s.cells.filter(c=>c.occupied).map(c=>c.id),...report()};
+      return {state:deferred.length||selected.unresolved?.length?"partial":"complete",
+        remaining:s.cells.filter(c=>c.occupied).map(c=>c.id),...report()};
     }catch(error){
       if(error.diagnostics){diagnostics=error.diagnostics;record(diagnostics)}
       const uncertain=attempt&&(dispatched||!error.beforeTap);
+      if(uncertain&&activeMove&&startedIn===generation){
+        aims.discard(activeMove);
+        if(s.job||s.recovering)blockedMoves.hold(s,activeMove);
+      }
       // A failure in a tab click or a post-click check has no safe retry.
       // Only a private pre-dispatch failure may preserve the next source.
       const fallback=error.code==="GAME_MCP_BLUR"?"focus_lost":error.code==="INVENTORY_CAPTURE"?"capture_failed":
         startedIn!==generation||error.code==="ABORT_ERR"||error.name==="AbortError"?"cancelled":"guard_failed";
+      if(s.job&&stage!=="catalogue"&&fallback==="guard_failed"){
+        if(activeMove&&stage==="transfer")lesson(s,activeMove,code??fallback,clock());
+        // Never let an unavailable catalogue erase the outcome of an input.
+        if(s.dirty)try{current(s,io);save(s,io)}catch{metrics.memoryUnavailable=true}
+      }
       const canResume=startedIn===generation&&!uncertain&&!error.diagnostics&&fallback!=="cancelled"&&
         (stage==="source"||stage==="transfer"&&error.beforeTap)&&clock()-selected.at<60000&&clock()-s.at<180000;
       return {state:"stopped",...report(),cell:active,uncertain,reason:String(error.message).slice(0,140),

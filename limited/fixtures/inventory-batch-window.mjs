@@ -24,10 +24,11 @@ registerHooks({
 });
 
 const hwnd=17n,pid=417702,left=15,top=31,width=456,height=112;
-const mode=process.env.GAME_BATCH_FIXTURE;
+const streaming=process.env.GAME_BATCH_FIXTURE==="streaming";
+const mode=streaming?"plain":process.env.GAME_BATCH_FIXTURE;
 if(!["plain","highlight","replacement","all-covered","already-covered","late-change"].includes(mode))throw Error("Unknown batch fixture");
 const removed=new Set();
-const counts={frames:0,ocr:0,taps:[],moves:0};
+const counts={frames:0,stream:0,ocr:0,taps:[],moves:0};
 const trace=()=>process.stderr.write("batch:"+JSON.stringify(counts)+"\n");
 const valid=(target,processId)=>target===hwnd&&processId===pid;
 const point=(x,y)=>x===left+16&&[top+8,top+36].includes(y)||
@@ -42,7 +43,7 @@ function fill(data,x,y,w,h,rgba){
   }
 }
 const unexpected=()=>{throw Error("Unexpected native call")};
-export default {
+const engineFixture={
   computeChangeFraction:unexpected,dhashFromRaw:unexpected,hammingDistance:unexpected,
   win32GetForegroundWindow:()=>hwnd,win32EnumTopLevelWindows:()=>[hwnd],
   win32IsWindowVisible:()=>true,win32GetWindowText:()=>"Virtual inventory",
@@ -61,6 +62,14 @@ export default {
     if(!text)throw Error("Unexpected OCR crop");
     return JSON.stringify({words:[{text,bbox:{x:1,y:1,width:28,height:10}}]});
   },
+  ...(streaming?{
+    win32WgcSurveyFrame(target,id){
+      if(!valid(target,id))throw Error("Unexpected target");
+      counts.stream++;
+      return engineFixture.win32WgcCaptureWindow(target);
+    },
+    win32WgcSurveyClose(){}
+  }:{}),
   win32WgcCaptureWindow(target){
     if(target!==hwnd)throw Error("Unexpected target");
     counts.frames++;
@@ -115,3 +124,4 @@ export default {
     return true;
   }
 };
+export default engineFixture;

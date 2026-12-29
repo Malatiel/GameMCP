@@ -209,6 +209,41 @@ test("RPC profile partitions calls, elapsed time, peaks and content bytes withou
     assert.doesNotMatch(readFileSync(join(directory,file),"utf8"),/private|game_view|mouse-left|ёж|YQ==/);
 });
 
+test("comparison pins a completed non-empty run and computes payload and timing rates without writes",async t=>{
+  const {directory,open,tick}=fixture(t);
+  const save=async(items,completed,images)=>{
+    const meter=open();
+    await meter.call("game_view",()=>{tick(2);return {content:Array.from({length:images},
+      ()=>({type:"image",data:"YQ=="}))}});
+    tick(6);
+    return (await meter.finish({items,completed})).current;
+  };
+  const baseline=await save(2,true,4);
+  const other=await save(1,true,3);
+  const latest=await save(4,true,2);
+  await save(0,true,0);
+  await save(3,false,0);
+  const compare=(...args)=>JSON.parse(execFileSync(process.execPath,[join(import.meta.dirname,"task-meter.mjs"),
+    "compare","--game","private-game","--task","private-task","--directory",directory,...args],
+    {encoding:"utf8",windowsHide:true,stdio:["ignore","pipe","pipe"]}));
+  const db=openProfiles("task-meter",{directory}),revision=db.read().revision;
+  assert.deepEqual(compare().previous,other);
+  const report=compare("--baseline",String(baseline.startedMs));
+  assert.deepEqual(report.current,latest);
+  assert.deepEqual(report.previous,baseline);
+  assert.equal(report.previous.imageBase64Bytes,16);
+  assert.equal(report.current.images,2);
+  assert.equal(report.current.wallMinusRpcMs,6);
+  assert.equal(report.perItem.current.wallMinusRpcMs,1.5);
+  assert.equal(report.perItem.percent.imageBase64Bytes,-75);
+  assert.equal(report.percent.images,-50);
+  assert.equal(report.delta.llmCalls,null);
+  assert.ok(report.comparisonNotes.includes("differentItemCounts"));
+  assert.throws(()=>compare("--baseline",String(latest.startedMs)));
+  assert.throws(()=>compare("--baseline","9"));
+  assert.equal(db.read().revision,revision);
+});
+
 test("thousands of calls use fixed numeric rows and inconsistent stored totals fail validation",async t=>{
   const {directory,open,tick}=fixture(t);
   const meter=open();
@@ -334,6 +369,8 @@ test("legacy recorded summaries keep their measured totals and unknown compactio
   const report=await open({path,usage:true}).finish({start:20,end:30,items:3});
   assert.equal(report.previous.compactions,null);
   assert.equal(report.previous.rpcProfile,null);
+  assert.equal(report.previous.imageBase64Bytes,null);
+  assert.equal(report.delta.images,null);
   assert.equal(report.previous.inventoryProfile,null);
   assert.equal(report.previous.nonCached,13);
   assert.equal(report.delta.compactions,null);

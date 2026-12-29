@@ -61,12 +61,13 @@ if ($Fast) {
     Copy-Item -LiteralPath "$PSScriptRoot\adapters.mjs" -Destination $out -Force
     Copy-Item -LiteralPath "$PSScriptRoot\skill-library.mjs","$PSScriptRoot\skill-store.mjs" -Destination $out -Force
     Copy-Item -LiteralPath "$PSScriptRoot\memory-model.mjs","$PSScriptRoot\memory-store.mjs" -Destination $out -Force
-    foreach($part in 'inventory','inventory-scan','inventory-focus','inventory-triage','inventory-rules','inventory-shapes','inventory-highlight','inventory-aim'){
+    foreach($part in 'inventory','inventory-scan','inventory-focus','inventory-triage','inventory-rules','inventory-shapes','inventory-highlight','inventory-aim',
+        'inventory-atlas','inventory-visual','inventory-lessons','inventory-space','inventory-sort','inventory-proof','inventory-recovery'){
         Copy-Item -LiteralPath "$PSScriptRoot\$part.mjs" -Destination $out -Force
     }
     Copy-Item -LiteralPath "$PSScriptRoot\director.mjs","$PSScriptRoot\signals.mjs","$PSScriptRoot\changes.mjs","$PSScriptRoot\watch-profiles.mjs" -Destination $out -Force
     foreach($part in 'scene','scene-map','scene-render','scene-memory','scene-queue','scene-survey',
-        'scene-adaptive','tooltip-vision','tooltip-ocr','capture-session','insight','intent') {
+        'scene-adaptive','tooltip-vision','tooltip-ocr','capture-session','insight','intent','session-record','session-frames') {
         Copy-Item -LiteralPath "$PSScriptRoot\$part.mjs" -Destination $out -Force
     }
     $adapters=Join-Path $out 'adapters'

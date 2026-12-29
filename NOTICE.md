@@ -10,6 +10,8 @@ The source archive includes no prebuilt executable, native addon, dependency cac
 
 ## Demo media
 
-The release video and cover show edited gameplay from *Warhammer 40,000: Dawn of War IV* in a single-player skirmish against an AI opponent. The recording includes editorial graphics and an instrumental soundtrack. The game footage, names and marks belong to their respective owners. The MIT license for the source code does not grant rights to the game or its assets. This independent project is unaffiliated with the developers, publisher and licensors.
+The README diagrams and seven GIFs for v0.11.0 illustrate synthetic interfaces and test data. The GIFs are separate release assets. Their playback speed is illustrative.
+
+The v0.1.0-alpha.1 video and cover show edited gameplay from *Warhammer 40,000: Dawn of War IV* in a single-player skirmish against an AI opponent. The recording includes editorial graphics and an instrumental soundtrack. The game footage, names and marks belong to their respective owners. The MIT license for the source code does not grant rights to the game or its assets. This independent project is unaffiliated with the developers, publisher and licensors.
 
 The MP4 and cover are separate GitHub release assets. The source archive includes a generator for a synthetic cockpit demo in `limited/demo/render.mjs`. The images under `limited/fixtures/desktop-meter` depict a local synthetic test window.

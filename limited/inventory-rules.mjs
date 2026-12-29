@@ -8,8 +8,17 @@ const markerWords=s=>fold(s.normalize("NFKC")).match(/[\p{L}\p{M}\p{N}]+/gu)??[]
 
 export function ruleSchema(z){
   const phrases=z.array(z.string().trim().min(1).max(80).refine(phraseText)).min(1).max(16);
-  const rule=z.object({category:z.string().refine(slug),phrases}).strict();
+  const rows=z.union([z.literal("title"),z.number().int().min(1).max(8),
+    z.array(z.number().int().min(1).max(128)).min(1).max(8).refine(ids=>new Set(ids).size===ids.length)]);
+  const rule=z.object({category:z.string().refine(slug),phrases,rows:rows.optional()}).strict();
   return z.object({protect:phrases,classify:z.array(rule).min(1).max(32).optional()}).strict();
+}
+
+// Tasks default to exact title evidence. Keep unscoped legacy rules intact
+// for clients using the original triage API outside the task planner.
+export function taskRules(rules){
+  if(!rules.classify)return rules;
+  return {...rules,classify:rules.classify.map(r=>({...r,rows:r.rows??"title"}))};
 }
 
 // One substitution, omission or extra character is enough to hold an item.
@@ -70,19 +79,27 @@ export function classifyLines(lines,rules){
   // before matching could hide the one line that prevents a transfer.
   if(!Array.isArray(lines)||lines.length>128||lines.some(s=>typeof s!=="string"||s.length>512)||
      lines.join("").length>8192)return {state:"review"};
-  const rows=lines.map(clean).filter(Boolean);
+  const rows=lines.map(clean);
   const labels=rows.map(s=>s.toLowerCase()),tokens=markerWords(rows.join(" "));
   if(!tokens.length)return {state:"review"};
   if(protectedMark(tokens,rules.protect))return {state:"protected"};
+  const scoped=rules.classify?.some(rule=>rule.rows!==undefined);
+  if(scoped&&lines.some(s=>/[\r\n\u0085\u2028\u2029]/u.test(s)))return {state:"review"};
   const matches=new Set(),hits=new Map();
-  for(const {category,phrases} of rules.classify??[]){
+  for(const {category,phrases,rows:selector} of rules.classify??[]){
+    // Count original OCR rows, including blanks. Exact whole-row matches
+    // keep descriptions from acting as types when the title is lost.
+    const selected=selector===undefined?undefined:selector==="title"?[labels[0]]:
+      Array.isArray(selector)?selector.map(n=>labels[n-1]):labels.slice(0,selector);
     if(phrases.some(p=>{
       const phrase=fold(p);
+      if(selected)return selected.includes(phrase);
       if(!hits.has(phrase))hits.set(phrase,labels.some(line=>literal(line,phrase)));
       return hits.get(phrase);
     }))matches.add(category);
     if(matches.size>1)break;
   }
   if(matches.size===1)return {state:"matched",category:[...matches][0]};
-  return {state:"review",title:Array.from(rows[0]).slice(0,64).join("")};
+  const title=scoped?rows[0]:rows.find(Boolean);
+  return title?{state:"review",title:Array.from(title).slice(0,64).join("")}:{state:"review"};
 }

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {createRequire} from "node:module";
 import {inspectCards} from "./inventory-triage.mjs";
+import {hashRegion} from "./inventory-scan.mjs";
+import {matchesProofSource} from "./inventory-proof.mjs";
 
 const sharp=createRequire(new URL("./out-fast/server.mjs",import.meta.url))("sharp");
 const rect=(x,y,width,height)=>({x,y,width,height});
@@ -11,7 +13,8 @@ const rules={protect:["Keep"],classify:[{category:"goods",phrases:["Supplies"]}]
 
 async function trial({drift,unstable=false,crop=watch,card=rect(6,25,66,44),words=["Supplies"],
   count=2,prior,detectFootprints=false,highlight="full",fail,check,ocr,clipMs=0,
-  collectTitles=false,texture=false,width=100+20*count,height=80,miss,timeoutMs=400,animate}={}){
+  collectTitles=false,collectAtlas=false,preview,footprints,texture=false,
+  width=100+20*count,height=80,miss,timeoutMs=400,animate}={}){
   const data=Buffer.alloc(width*height*4),moves=[];
   const cells=Array.from({length:count},(_,i)=>({id:i+1,region:rect(93+20*i,33,14,14)}));
   const grid={x:90,y:30,columns:count,rows:1,pitch:20};
@@ -51,7 +54,7 @@ async function trial({drift,unstable=false,crop=watch,card=rect(6,25,66,44),word
   const initial=frame();
   if(drift===0)paint(restRegion,40);
   const out=await inspectCards({cells,region:area,restRegion,watch:crop,initial,timeoutMs,rules,
-      grid,detectFootprints,prior,collectTitles},{
+      grid,detectFootprints,prior,collectTitles,collectAtlas,preview,footprints},{
     live:{width,height,language:"en-US"},sharp,frame,check(){check?.(moves.length)},now:()=>time,wait:ms=>{time+=ms},
     clip:({data},r)=>{
       if(r.width===1)time+=clipMs;
@@ -71,8 +74,85 @@ async function trial({drift,unstable=false,crop=watch,card=rect(6,25,66,44),word
     },
     ocr:ocr??(async()=>words.map((text,i)=>({text,bbox:rect(7,8+i*20,80,12)})))
   });
-  return {out,moves,cells};
+  return {out,moves,cells,grid,initial};
 }
+
+test("a text-only survey keeps the same readings and retry reasons without encoding tiles",async()=>{
+  const options={collectAtlas:true,count:3,miss:n=>n===3};
+  const normal=await trial(options);
+  const {out,moves}=await trial({...options,preview:false});
+  assert.equal(normal.out.headerCrops.size,2);
+  assert.equal(Object.hasOwn(out,"headerCrops"),false);
+  assert.deepEqual(moves,normal.moves);
+  assert.deepEqual(out.metrics,normal.out.metrics);
+  assert.deepEqual(out.readings,normal.out.readings);
+  assert.equal(out.readings[0].title,"Supplies");
+  assert.equal(out.readings[1].issue,"no_card");
+});
+
+const anchors=(_,paint)=>{
+  for(const x of [98,118,138])paint(rect(x,34,3,12),Buffer.from([150,30,30,255]));
+};
+const textured={count:3,detectFootprints:true,animate:anchors};
+
+test("private aim evidence covers each slot and survives capture buffer reuse",async()=>{
+  const {out,cells,grid,initial}=await trial(textured);
+  assert.equal(out.state,"read");
+  assert.deepEqual(cells.map(c=>c.aimSlots),[[1,2],[1,2],[3]]);
+  const regions=cells.map(c=>hashRegion(grid,c.id,1));
+  const match=c=>matchesProofSource(c.aimProof,{before:initial,regions:c.aimSlots.map(id=>regions[id-1])});
+  assert.ok(cells.every(match));
+  const r=regions[1];
+  initial.data[4*(initial.width*r.y+r.x)]++;
+  assert.deepEqual(cells.map(match),[false,false,true]);
+  assert.doesNotMatch(JSON.stringify(out),/aimProof|aimSlots|hoverHash|Buffer/);
+});
+
+test("a secondary overlay on another slot discards only the affected aim point",async()=>{
+  const {cells}=await trial({...textured,animate(n,paint){
+    anchors(n,paint);
+    if(n===1)paint(rect(111,31,1,1),Buffer.from([255,255,255,255]));
+  }});
+  assert.equal(cells[0].aimProof,undefined);
+  assert.equal(cells[0].aimSlots,undefined);
+  assert.equal(cells[0].hoverHash,undefined);
+  assert.ok(cells[1].aimProof);
+  assert.deepEqual(cells[1].aimSlots,[1,2]);
+});
+
+test("reviewed footprints cover the full item even when automatic geometry is inconclusive",async()=>{
+  const options={...textured,count:2,footprints:[{cell:1,width:2,height:1}]};
+  const {out,cells}=await trial(options);
+  assert.equal(out.state,"read");
+  assert.equal(out.readings.length,2);
+  assert.ok(out.readings.every(r=>r.ambiguousHighlight));
+  assert.deepEqual(cells.map(c=>c.aimSlots),[[1,2],[1,2]]);
+  const conflict=await trial({...textured,footprints:[{cell:2,width:2,height:1}]});
+  assert.ok(conflict.cells.slice(1).every(c=>!c.aimProof&&!c.hoverHash));
+});
+
+test("a moving counter outside the centre crop invalidates both kinds of evidence",async()=>{
+  let shade=50;
+  const {cells}=await trial({...textured,animate(n,paint){
+    anchors(n,paint);
+    if(n===1)paint(rect(111,31,1,1),Buffer.from([shade++,100,30,255]));
+  }});
+  assert.equal(cells[0].hoverHash,undefined);
+  assert.equal(cells[0].aimProof,undefined);
+  assert.ok(cells[1].aimProof);
+});
+
+test("restricted, unreadable and unrestored sources do not retain aim candidates",async()=>{
+  for(const options of [{words:["Keep"]},{words:["Supplies","3196"]},{unstable:true},
+    {crop:rect(2,20,78,40)},{highlight:"small"}]){
+    const {cells}=await trial({...textured,...options});
+    assert.ok(cells.every(c=>!c.aimProof&&!c.aimSlots&&!c.hoverHash));
+  }
+  const {cells,out}=await trial({...textured,drift:4});
+  assert.equal(out.state,"stopped");
+  assert.ok(cells[0].aimProof);
+  assert.ok(cells.slice(1).every(c=>!c.aimProof&&!c.aimSlots));
+});
 
 test("optional title crops retain only the upper part of restored cards and cost no extra observations",async()=>{
   const options={words:["Unknown"]};

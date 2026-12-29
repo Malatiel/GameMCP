@@ -5,7 +5,7 @@ import {StdioClientTransport} from "./.work/source/node_modules/@modelcontextpro
 import {once} from "node:events";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
-import {openTaskMeter,isObservation,countsVerified} from "./task-meter.mjs";
+import {openTaskMeter,isObservation,countsVerified,countsTransfers} from "./task-meter.mjs";
 
 const object=x=>x!==null&&typeof x==="object"&&!Array.isArray(x);
 const count=x=>Number.isSafeInteger(x)&&x>=0;
@@ -64,6 +64,15 @@ async function session(tools,call){
     if(tail?.error===error)tail.count++;
     else queue.push({error,count:1});
   }
+  async function dispatch(req){
+    if(req.name!=="inventory_sort")return call(req);
+    // The control reply cannot drain until this job returns. A cancel is
+    // therefore visible to the helper between every pair of actual RPCs.
+    try{
+      const {sortInventory}=await import("./inventory-client.mjs");
+      return await sortInventory(call,req.args,{cancelled:()=>cancelling});
+    }catch{return {error:"Inventory workflow unavailable. Check current state before continuing."}}
+  }
   async function drain(){
     while(queue.length){
       const job=queue.shift();
@@ -74,7 +83,7 @@ async function session(tools,call){
         cancelling=false;
       }else{
         bytes-=job.size;
-        await send(cancelling?{error:skipped}:await call(job.req));
+        await send(cancelling?{error:skipped}:await dispatch(job.req));
       }
     }
     pending=undefined;
@@ -101,7 +110,8 @@ async function session(tools,call){
 
 function account(stats,{name,args},result,mode){
   if(isObservation(name,mode,result))stats.observations++;
-  if(name==="game_inventory"&&args.mode==="run"&&count(result.items)){
+  // items covers only this chunk. Ignore cumulative lists and preflight counts.
+  if(countsTransfers(name,mode,result?.state)&&count(result.items)){
     stats.items+=result.items;
     stats.operations+=result.items;
   }
@@ -111,7 +121,7 @@ function account(stats,{name,args},result,mode){
   }
   if(name==="game_input"&&args.input?.action!=="hover")stats.operations++;
   if(countsVerified(name,mode)&&count(result.metrics?.verified)){
-    // Resumed triage includes prior cards in verified. Count only new work.
+    // A resumed inspection includes prior cards in verified. Count only new work.
     const {verified,reused}=result.metrics;
     stats.operations+=name==="game_inventory"&&count(reused)?Math.max(0,verified-reused):verified;
   }
@@ -139,7 +149,8 @@ async function execute(client,meter,stats,req){
 }
 
 async function run(){
-  const {values}=parseArgs({options:{game:{type:"string"},task:{type:"string"},usage:{type:"boolean"},log:{type:"string"}}});
+  const {values}=parseArgs({options:{game:{type:"string"},task:{type:"string"},usage:{type:"boolean"},log:{type:"string"},
+    record:{type:"boolean"},"record-mib":{type:"string"}}});
   const {game,task,usage,log}=values;
   if(log!==undefined&&(!usage||!log.trim())){
     await send({error:"--log requires --usage and a local session log path."});
@@ -147,14 +158,24 @@ async function run(){
     return;
   }
   const meter=openTaskMeter({game,task,usage,path:log});
+  const limit=values["record-mib"]??"1024";
+  if((values["record-mib"]!==undefined&&!values.record)||!/^\d{1,4}$/.test(limit)||+limit<1||+limit>8192){
+    await send({error:"--record-mib requires --record and a limit of 1 to 8192 MiB."});
+    process.exitCode=1;
+    return;
+  }
+  const tapes=values.record?await import("./session-tape.mjs"):undefined;
+  const recording=tapes?.newSession();
   const env={GAME_EXE:process.env.GAME_EXE??"",GAME_INPUT:process.env.GAME_INPUT==="1"?"1":"0",
-    GAME_FAST:"1",GAME_MEMORY:"1",GAME_SKILLS:"1",NODE_OPTIONS:"",NODE_PATH:""};
+    GAME_FAST:"1",GAME_MEMORY:"1",GAME_SKILLS:"1",NODE_OPTIONS:"",NODE_PATH:"",
+    GAME_RECORD:recording?recording.id+":"+limit:""};
   for(const name of ["GAME_PATCH","GAME_PROFILE","GAME_ADAPTER"])
     if(process.env[name])env[name]=process.env[name];
   const transport=new StdioClientTransport({
     command:process.execPath,cwd:fileURLToPath(new URL("out-fast/",import.meta.url)),
     args:["--preserve-symlinks","--preserve-symlinks-main","--disable-proto=throw","--permission",
-      "--allow-addons","--allow-fs-read=.","--allow-fs-write=./profiles","server.mjs"],
+      "--allow-addons","--allow-fs-read=.","--allow-fs-write=./profiles",
+      ...(recording?["--allow-fs-write="+recording.directory]:[]),"server.mjs"],
     env,stderr:"ignore"
   });
   const client=new Client({name:"local-game-task",version:"1"});
@@ -162,7 +183,10 @@ async function run(){
   let completed=false;
   try{
     await client.connect(transport);
+    if(recording&&!tapes.recordingStarted(recording.directory))
+      throw Error("The installed server did not start recording");
     const tools=new Set((await client.listTools()).tools.map(t=>t.name).filter(s=>/^game_[a-z_]+$/.test(s)));
+    if(env.GAME_INPUT==="1"&&tools.has("game_inventory"))tools.add("inventory_sort");
     const finish=await session(tools,req=>execute(client,meter,stats,req)
       .catch(()=>({error:"Request failed. Check the game before continuing."})));
     if(finish){
@@ -173,7 +197,17 @@ async function run(){
     process.stdin.destroy();
     await client.close();
   }
-  await send({metrics:await meter.finish({completed,...stats})});
+  const metrics=await meter.finish({completed,...stats});
+  if(!recording)return send({metrics});
+  const {id,directory}=recording;
+  try{
+    const {live,cases}=tapes.readTape(directory);
+    if(live.rpc!==metrics.current.mcpCalls)throw Error("Recording call count mismatch");
+    await send({metrics,recording:{id,complete:true,frames:live.frames,cases:cases.length,bytes:live.frameBytes}});
+  }catch{
+    await send({metrics,recording:{id,complete:false,error:"Incomplete recording. Check space and recording limit. Do not retry inputs."}});
+    process.exitCode=1;
+  }
 }
 
 try{await run()}

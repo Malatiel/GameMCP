@@ -1,4 +1,5 @@
 import test from "node:test";
+import {testTape} from "./fixtures/test-tape.mjs";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {copyFileSync,mkdtempSync,mkdirSync,readdirSync,rmdirSync,unlinkSync} from "node:fs";
@@ -14,10 +15,14 @@ const layout={name:"cargo",binding:{context:"freight",action:"load"},
   destination:rect(0,48,128,56),heads:[{prefix:"Storage",region:rect(0,0,32,16)},
     {prefix:"Cargo",region:rect(152,0,40,16)}]};
 
-const fixtures={plain:"plain",manual:"plain","manual-spare":"already-covered",
+const fixtures={plain:"plain",streaming:"streaming",manual:"plain","manual-spare":"already-covered",
   "manual-covered":"all-covered","manual-stale":"already-covered","manual-unpinned":"already-covered",highlight:"highlight",
   replacement:"replacement","all-covered":"all-covered",defer:"replacement","late-change":"late-change"};
-for(const [mode,fixture] of Object.entries(fixtures))test("compiled inventory batch "+mode,{timeout:20000},async t=>{
+// Keep recording overhead out of the original timing fixtures.
+const trials=[...Object.keys(fixtures),...["streaming","all-covered","manual-spare","highlight","defer"].map(mode=>"record "+mode)];
+for(const trial of trials)test("compiled inventory batch "+trial,{timeout:20000},async t=>{
+  const mode=trial.replace(/^record /,""),fixture=fixtures[mode];
+  const tape=mode===trial?undefined:testTape(t);
   const cwd=mkdtempSync(join(root,".work","batch-stdio-")),directory=join(cwd,"profiles");
   mkdirSync(directory);
   t.after(()=>{
@@ -32,12 +37,12 @@ for(const [mode,fixture] of Object.entries(fixtures))test("compiled inventory ba
   const transport=new StdioClientTransport({command:process.execPath,cwd,stderr:"pipe",
     args:["--permission","--allow-fs-read="+root,"--allow-fs-write="+directory,"--allow-addons",
       "--disable-proto=throw","--preserve-symlinks","--preserve-symlinks-main",
-      "--import",new URL("./fixtures/inventory-batch-window.mjs",import.meta.url).href,
+      ...(tape?.permissions??[]),"--import",new URL("./fixtures/inventory-batch-window.mjs",import.meta.url).href,
       join(root,"out-fast","server.mjs")],
     env:{GAME_EXE:"",GAME_FAST:"1",GAME_INPUT:"1",GAME_MEMORY:"1",GAME_SKILLS:"1",
-      GAME_ADAPTER:"generic",GAME_PATCH:"batch-test",GAME_BATCH_FIXTURE:fixture}
+      GAME_ADAPTER:"generic",GAME_PATCH:"batch-test",GAME_BATCH_FIXTURE:fixture,GAME_RECORD:tape?.option??""}
   });
-  let diagnostics="",calls=0;
+  let diagnostics="",calls=0,verificationSamples;
   transport.stderr.on("data",chunk=>{diagnostics+=chunk});
   const counters=()=>JSON.parse(diagnostics.split("\n").findLast(line=>line.startsWith("batch:")&&line.endsWith("}")).slice(6));
   const invoke=(args,name)=>{
@@ -71,7 +76,7 @@ for(const [mode,fixture] of Object.entries(fixtures))test("compiled inventory ba
     const before=counters(),initial=calls,start=performance.now();
     const report=out=>{
       const roundTripMs=Math.round(performance.now()-start),after=counters();
-      t.diagnostic(JSON.stringify({mode,calls:calls-initial,roundTripMs,elapsedMs:out.elapsedMs,frames:after.frames-before.frames,
+      t.diagnostic(JSON.stringify({mode:trial,calls:calls-initial,roundTripMs,elapsedMs:out.elapsedMs,frames:after.frames-before.frames,
         ocr:after.ocr-before.ocr,moves:after.moves-before.moves,taps:after.taps}));
       return after;
     };
@@ -110,6 +115,7 @@ for(const [mode,fixture] of Object.entries(fixtures))test("compiled inventory ba
       return;
     }
     const out=await call({mode:"run",ticket:plan.ticket,gesture:"shift-right",...(mode==="defer"?{deferUnverified:true}:{})});
+    verificationSamples=out.metrics.samples;
     const after=report(out);
     assert.equal(calls-initial,1);
     if(mode==="defer"){
@@ -147,6 +153,15 @@ for(const [mode,fixture] of Object.entries(fixtures))test("compiled inventory ba
         assert.equal(after.frames-before.frames,13); // preflight + three per source
         assert.equal(after.ocr-before.ocr,2);
       }
+      if(mode==="streaming"){
+        // Same transfers as plain. Only the private stream has advisory
+        // raw samples. None may replace a final proof or turn into an RPC.
+        const reads=after.stream-before.stream,base=1+3*out.items;
+        assert.ok(reads>base&&reads<=base+2*out.items);
+        assert.equal(reads,after.frames-before.frames);
+        assert.equal(out.metrics.samples,out.items);
+        assert.equal(after.ocr-before.ocr,2);
+      }
       if(mode==="highlight"){
         assert.equal(out.metrics.aimVerified,4);
         assert.equal(out.metrics.referenceWaits,1);
@@ -154,5 +169,26 @@ for(const [mode,fixture] of Object.entries(fixtures))test("compiled inventory ba
       }
     }
   }catch(error){t.diagnostic(diagnostics.split("\n").filter(line=>!line.startsWith("batch:")).join("\n"));throw error}
-  finally{await client.close()}
+  finally{
+    await client.close();
+    if(tape){
+      const report=await tape.check();
+      assert.equal(report.live.rpc,calls);
+      assert.equal(report.live.frames,counters().frames);
+      const {byType,single,batch}=report.offline;
+      assert.equal(byType.tooltip,0);
+      if(["highlight","defer"].includes(mode)){
+        assert.equal(byType.aim,4);
+        assert.equal(single.rejectedAim,mode==="defer"?1:0);
+        assert.equal(batch.rejectedAim,single.rejectedAim);
+      }
+      assert.equal(byType.transfer,verificationSamples??4);
+      assert.equal(byType.crop,mode==="manual-spare"?13:5); // header, markers, manual before/after
+      assert.ok(byType.reference>0);
+      assert.equal(single.lostReferences,mode==="all-covered"?1:0);
+      assert.equal(batch.lostReferences,single.lostReferences);
+      assert.equal(report.timeline.filter(e=>e.action==="shift-right").length,
+        mode==="all-covered"?0:mode==="defer"?3:4);
+    }
+  }
 });

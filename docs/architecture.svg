@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="456" viewBox="0 0 1120 456" role="img" aria-labelledby="title desc">
+  <title id="title">GameMCP architecture and permissions</title>
+  <desc id="desc">The local server reads frames from one foreground window. An MCP client sends requests over stdio and receives readings or crops. Input must be enabled separately. The server stores local profiles. The optional task client can record a session for offline replay.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop stop-color="#0e1c32"/>
+      <stop offset="1" stop-color="#090f1d"/>
+    </linearGradient>
+    <linearGradient id="core" x2="0.9" y2="1">
+      <stop stop-color="#12393f"/>
+      <stop offset="1" stop-color="#102637"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#7898c7" opacity=".18"/>
+    </pattern>
+  </defs>
+
+  <rect width="1120" height="456" rx="20" fill="url(#bg)"/>
+  <rect width="1120" height="456" rx="20" fill="url(#grid)"/>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#f3f7ff">
+    <g font-family="Consolas, monospace" font-size="17" letter-spacing="1.5">
+      <circle cx="44" cy="38" r="6" fill="#64edce"/>
+      <text x="62" y="44" fill="#86f2d8">LIVE SESSION</text>
+      <path d="M216 38H784" stroke="#30455e"/>
+      <text x="1084" y="44" text-anchor="end" fill="#ffd28b">INPUT OFF BY DEFAULT</text>
+    </g>
+
+    <!-- The two directions carry different permissions. -->
+    <g fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M276 150H405m-9 -6 9 6-9 6M708 150H837m-9 -6 9 6-9 6" stroke="#64edce"/>
+      <path d="M844 214H715m9 -6-9 6 9 6" stroke="#9abaff"/>
+      <path d="M412 214H283" stroke="#ffbf70" stroke-dasharray="6 7"/>
+      <path d="m292 208-9 6 9 6" stroke="#ffbf70"/>
+      <path d="M476 284v20q0 12-12 12H310q-12 0-12 12v18" stroke="#7798d3"/>
+      <path d="M964 284v20q0 12-12 12H834q-12 0-12 12v18" stroke="#a49bfb" stroke-dasharray="6 7"/>
+    </g>
+    <g text-anchor="middle" font-size="19" font-weight="600">
+      <text x="344" y="135" fill="#86f2d8">Frames</text>
+      <text x="344" y="242" fill="#ffd28b">Input</text>
+      <text x="776" y="135" fill="#86f2d8">Results</text>
+      <text x="776" y="242" fill="#b5ccff">Requests</text>
+    </g>
+
+    <g stroke-width="1.5">
+      <rect x="36" y="76" width="240" height="208" rx="16" stroke="#405878" fill="#15243c"/>
+      <rect x="412" y="76" width="296" height="208" rx="16" stroke="#58d8bf" fill="url(#core)"/>
+      <rect x="844" y="76" width="240" height="208" rx="16" stroke="#405878" fill="#15243c"/>
+    </g>
+    <!-- Window, local image processing and client. -->
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+      <g transform="translate(104 100)">
+        <rect x="9" y="4" width="86" height="59" rx="6" stroke="#a9c5ff" fill="#101c30"/>
+        <path d="M9 19h86" stroke="#6b88b4"/>
+        <path d="M18 12h1m6 0h1m6 0h1" stroke="#a9c5ff"/>
+        <path d="M23 32h39M23 42h24M23 52h31" stroke="#66e7cc" stroke-width="5"/>
+        <path d="M74 32h8M74 42h8M74 52h8" stroke="#91abd2"/>
+      </g>
+      <g transform="translate(560 133)" stroke="#77f3d9">
+        <path d="m-45 13 45 21 45-21" opacity=".48"/>
+        <path d="m-45 0 45 21 45-21" opacity=".77"/>
+        <path d="m-45-13 45-21 45 21-45 21Z" fill="#215655"/>
+        <path d="m-14-13 14-7 14 7-14 7Z" stroke="none" fill="#87ffe4"/>
+      </g>
+      <g transform="translate(964 133)" stroke="#bcaeff">
+        <path d="M-39-21q0-9 9-9h60q9 0 9 9v34q0 9-9 9H1l-17 13V22h-14q-9 0-9-9Z" fill="#1e2544"/>
+        <path d="m-19-14 10 10-10 10M1 6h16" stroke-width="4"/>
+      </g>
+    </g>
+    <g text-anchor="middle">
+      <g font-size="26" font-weight="700">
+        <text x="156" y="202">Game window</text>
+        <text x="560" y="202" fill="#a0ffe9">GameMCP</text>
+        <text x="964" y="202">MCP client</text>
+      </g>
+      <g font-size="19" fill="#c2d2e8">
+        <text x="156" y="235">One executable</text>
+        <text x="156" y="260">in the foreground</text>
+        <text x="560" y="235">Node.js + Rust</text>
+        <text x="560" y="260">Windows OCR · pixel checks</text>
+        <text x="964" y="235">Agent and model</text>
+        <text x="964" y="260">via stdio</text>
+      </g>
+    </g>
+
+    <rect x="77" y="346" width="442" height="84" rx="14" fill="#111f34" stroke="#3b5376"/>
+    <rect x="601" y="346" width="442" height="84" rx="14" fill="#191d35" stroke="#504c79"/>
+    <g fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <g stroke="#a9c5ff" transform="translate(122 388)">
+        <ellipse cy="-13" rx="17" ry="6"/>
+        <path d="M-17-13v26c0 8 34 8 34 0v-26M-17 0c0 8 34 8 34 0"/>
+      </g>
+      <g stroke="#bcaeff" transform="translate(646 388)">
+        <path d="M-17-10a20 20 0 1 1-2 17M-18-20v12h12"/>
+        <path d="m-5-8 13 8-13 8Z" fill="#bcaeff" stroke="none"/>
+      </g>
+    </g>
+    <g font-size="21" font-weight="600">
+      <text x="164" y="382" fill="#bdd5ff">Local memory</text>
+      <text x="687" y="382" fill="#ccc1ff">Offline replay</text>
+    </g>
+    <g font-size="19" fill="#c2d2e8">
+      <text x="164" y="409">JSON profiles · optional SQLite</text>
+      <text x="687" y="409">Task client · opt-in recording</text>
+    </g>
+  </g>
+</svg>

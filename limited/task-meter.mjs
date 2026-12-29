@@ -11,19 +11,26 @@ const counts=["items","operations","observations"];
 const rpc=["mcpCalls","mcpMs","mcpErrors","mcpObservations","mcpInputs"];
 const tokens=["llmCalls","input","cached","uncached","output","total","nonCached"];
 const metrics=["wallMs",...counts,...rpc,...tokens,"compactions"];
-const rates=metrics.filter(k=>k!=="items"&&k!=="compactions");
+const reportMetrics=[...metrics,"imageBase64Bytes","images","wallMinusRpcMs"];
+const rates=reportMetrics.filter(k=>k!=="items"&&k!=="compactions");
 const summaryKeys=new Set([...metrics,"startedMs","endedMs","completed","usageState"]);
 const observations=new Set(["game_view","game_read","game_fast","game_window"]);
+const inventoryScans=new Set(["triage","sort","review"]);
+const inventoryBatches=new Set(["run","execute"]);
+const batchStates=new Set(["complete","partial","paused","stopped"]);
+export function countsTransfers(name,mode,state){
+  return name==="game_inventory"&&inventoryBatches.has(mode)&&batchStates.has(state);
+}
 export function isObservation(name,mode,result){
   if(name==="game_input")return result?.observedAgain===true;
   if(name==="game_window"&&(mode==="status"||mode==="cancel"))return false;
   return observations.has(name)||name==="game_intent"&&["read","prepare","take","survey","run"].includes(mode)||
-    name==="game_inventory"&&["inspect","triage"].includes(mode)||
+    name==="game_inventory"&&(mode==="inspect"||inventoryScans.has(mode))||
     name==="game_scene"&&[undefined,"image","ascii","map","delta","queue","survey"].includes(mode)||
     name==="game_director"&&["sample","changes","watch","start","poll"].includes(mode);
 }
 export function countsVerified(name,mode){
-  return name==="game_director"&&mode==="run"||name==="game_inventory"&&mode==="triage"||
+  return name==="game_director"&&mode==="run"||name==="game_inventory"&&inventoryScans.has(mode)||
     ["game_intent","game_scene"].includes(name)&&(mode==="run"||mode==="survey");
 }
 const inputs=new Set(["game_input","game_shortcut","game_activate"]);
@@ -79,7 +86,7 @@ function validProfile(rows,{mcpCalls,mcpMs,mcpErrors}){
 
 // Logical stops are successful RPCs. Keep only fixed numeric rows, even when
 // the server includes free text, a cell, a ticket or a resumable checkpoint.
-const inventoryStates=new Map([["run",["complete","partial","paused","stopped"]],["triage",["triaged","planned","stopped"]]]);
+const preflightStates=new Set(["review","empty","need_empty"]);
 const originalInventoryKeys=["run","triage","transfer","stopped","paused","resumed","reused","recovered",
   "samples","verificationMs","peakDiffPpm"];
 const inventoryKeys=[...originalInventoryKeys,"partial","deferred","aimVerified","referenceWaits"];
@@ -97,7 +104,13 @@ const bucket=(keys,value)=>Math.max(0,keys.indexOf(value));
 const histogram=counts=>counts.slice(0,counts.findLastIndex(n=>n>0)+1);
 function recordInventory(stats,name,mode,result){
   if(name==="game_inventory"){
-    if(!inventoryStates.get(mode)?.includes(result?.state))return;
+    // Keep the 0.10 ledger readable in both directions. Count each wrapper
+    // once in the phase it performs, never its nested calls or plan preview.
+    const state=result?.state;
+    if(inventoryScans.has(mode)&&(["triaged","planned","stopped"].includes(state)||
+        mode!=="triage"&&preflightStates.has(state)))mode="triage";
+    else if(countsTransfers(name,mode,state)||mode==="execute"&&preflightStates.has(state))mode="run";
+    else return;
   }else if(name!=="game_shortcut"||mode!=="transfer"||typeof result?.ok!=="boolean")return;
   const p=stats.inventory??={...fields(inventoryKeys,()=>0),
     stages:stopStages.map(()=>0),reasons:stopReasons.map(()=>0)};
@@ -165,7 +178,12 @@ function reportSummary(entry){
   if(!entry)return null;
   const rpcProfile=entry.rpcProfile==null?null:Object.fromEntries(entry.rpcProfile.map(([id,...values])=>
     [buckets[id],Object.fromEntries(columns.map((key,i)=>[key,values[i]]))]));
-  return {...entry,rpcProfile,inventoryProfile:inventoryReport(entry.inventoryProfile)};
+  // Derived at read time. Legacy entries without a profile have unknown
+  // payload sizes. Concurrent cancellation can make the time difference negative.
+  const sum=key=>rpcProfile?Object.values(rpcProfile).reduce((n,r)=>n+r[key],0):null;
+  return {...entry,rpcProfile,inventoryProfile:inventoryReport(entry.inventoryProfile),
+    imageBase64Bytes:sum("imageBase64Bytes"),images:sum("images"),
+    wallMinusRpcMs:entry.mcpMs==null?null:entry.wallMs-entry.mcpMs};
 }
 
 const validId=s=>typeof s==="string"&&/^[a-f0-9]{24}$/.test(s);
@@ -195,9 +213,9 @@ function validSummary(entry){
 }
 
 // Reuse the local profile store for its integrity checks and revision-guarded writes.
-function ledger(options){
+function ledger(options,readOnly=false){
   const {directory=root}=options,key=scope(options);
-  mkdirSync(directory,{recursive:true});
+  if(!readOnly)mkdirSync(directory,{recursive:true});
   const db=openProfiles("task-meter",{directory});
   const {revision,data,warning}=db.read();
   check(!warning,"Measurement storage unavailable");
@@ -237,6 +255,19 @@ function ledger(options){
     save();
     return comparison(records,{...summary,rpcProfile,inventoryProfile});
   }
+  function compare(baseline){
+    const current=records.find(r=>r.completed&&r.items>0);
+    check(current,"No completed workload");
+    const start=baseline===undefined?undefined:time(baseline);
+    const prior=records.find(r=>r.completed&&r.items>0&&r.endedMs<=current.startedMs&&
+      (start===undefined||r.startedMs===start));
+    check(prior,"Missing completed baseline");
+    const report=comparison([prior],current);
+    if(records[0]!==current)report.comparisonNotes.push("skippedIncompleteOrEmptyCurrent");
+    if(baseline!==undefined)report.comparisonNotes.push("pinnedBaseline");
+    return report;
+  }
+  if(readOnly)return {compare};
   return {active,begin,append,show:()=>comparison(records,records[0])};
 }
 
@@ -263,8 +294,8 @@ function comparison(records,current=null){
     return {current:a,previous:b,delta,percent};
   }
   const unit=r=>r?.items>0?fields(rates,k=>r[k]==null?null:r[k]/r.items):null;
-  return {...compare(reportSummary(current),reportSummary(previous),metrics),
-    perItem:compare(unit(current),unit(previous),rates),comparisonNotes};
+  const a=reportSummary(current),b=reportSummary(previous);
+  return {...compare(a,b,reportMetrics),perItem:compare(unit(a),unit(b),rates),comparisonNotes};
 }
 
 async function saveRun(options,stats,id){
@@ -304,7 +335,7 @@ export function openTaskMeter(options){
     pending++;
     stats.mcpCalls++;
     if(inputs.has(name)&&!(name==="game_shortcut"&&mode==="lookup")||
-        name==="game_inventory"&&(mode==="run"||mode==="survey")||
+        name==="game_inventory"&&(inventoryBatches.has(mode)||mode==="survey")||
         countsVerified(name,mode))stats.mcpInputs++;
     let response,reply,after,failed=true;
     try{
@@ -339,11 +370,16 @@ export function openTaskMeter(options){
 async function cli(){
   const str={type:"string"},flag={type:"boolean"};
   const {positionals,values}=parseArgs({allowPositionals:true,options:{
-    ...fields(["directory","game","task","id","start","end",...counts,...rpc],()=>str),
+    ...fields(["directory","game","task","id","start","end","baseline",...counts,...rpc],()=>str),
     usage:flag,incomplete:flag
   }});
   const [cmd]=positionals;
-  check(positionals.length===1&&["start","finish","show"].includes(cmd));
+  check(positionals.length===1&&["start","finish","show","compare"].includes(cmd));
+  if(cmd==="compare"){
+    check(Object.keys(values).every(k=>["directory","game","task","baseline"].includes(k)));
+    return ledger(values,true).compare(values.baseline);
+  }
+  check(values.baseline===undefined);
   const book=ledger(values);
   if(cmd==="show")return book.show();
   if(cmd==="start")return book.begin(Date.now());
@@ -359,7 +395,7 @@ async function cli(){
 if(import.meta.main){
   try{console.log(JSON.stringify(await cli()))}
   catch{
-    console.error("Check the task interval, active marker and storage. Use start|finish|show --game NAME --task NAME [--start TIME --end TIME] [--usage]");
+    console.error("Check the task interval, active marker and storage. Use start|finish|show --game NAME --task NAME [--start TIME --end TIME] [--usage] or compare --game NAME --task NAME [--baseline START_TIME] with two completed non-empty runs.");
     process.exitCode=1;
   }
 }

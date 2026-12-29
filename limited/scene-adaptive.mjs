@@ -1,10 +1,18 @@
 import {createHash} from "node:crypto";
+import {channel} from "node:diagnostics_channel";
 import {detectTooltip,hasTooltipStrokes} from "./tooltip-vision.mjs";
 import {readTooltip} from "./tooltip-ocr.mjs";
 
 const same=(a,b)=>a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height;
 const norm=s=>s.toLowerCase().replace(/\s+/gu," ").trim();
-const snapshot=({data,width,height})=>({width,height,data:Buffer.from(data)});
+const replay=channel("gamemcp.replay");
+function snapshot(source){
+  const {data,width,height}=source;
+  const copy={width,height,data:Buffer.from(data)};
+  // The recorder can link the immutable copy to its original capture.
+  if(replay.hasSubscribers)replay.publish({type:"copy",source,copy});
+  return copy;
+}
 // A provider can fail inside a concurrent OCR, not just during a move.
 // Only these known signals may cross the provider boundary as stop codes.
 function interruption(error){
@@ -253,6 +261,8 @@ export async function adaptiveSurvey(args,ops){
         current=await capture();
         if(first&&now()<until){
           found=detectTooltip({before,first,last:current.frame,point,watch});
+          if(replay.hasSubscribers)replay.publish({type:"tooltip",before,first,last:current.frame,
+            point,watch,box:found?.box??null});
           if(found&&now()<until)break;
           found=undefined;
         }

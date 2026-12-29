@@ -1,78 +1,51 @@
 # GameMCP
 
-Give an AI agent a way to read a Windows game window, remember its interface and react to changes. GameMCP is a local [Model Context Protocol](https://modelcontextprotocol.io/) server. It starts with game input disabled.
+GameMCP is a local [Model Context Protocol](https://modelcontextprotocol.io/) server for Windows games. An agent can read a panel, compare items or follow a changing counter. **Game input is off by default.**
 
-**Windows x64** · **stdio** · **[0.10.0](CHANGELOG.md)** · **MIT source** · **No local model required**
+**Windows x64** · **stdio** · **No local model required** · [v0.11.0](CHANGELOG.md) · [Setup](#try-it) · [Tools](#tools) · [Benchmarks](BENCHMARKS.md) · [Security](SECURITY.md)
 
-[![GameMCP controlling Space Marines in a Dawn of War IV single-player skirmish. Open the 62-second MP4.](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.jpg)](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4)
-
-[Download the demo · 62 s · 1080p · 65 MB](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.1/GameMCP-Skirmish-v4.mp4) · [Setup](#try-it) · [Tool examples](GUIDE.md) · [Measurements](BENCHMARKS.md) · [Security](SECURITY.md)
-
-## New in 0.10.0
-
-- [Collect HUD changes](GUIDE.md#follow-changing-values) across multiple frames in one request. Set a stability threshold and receive changed fields and numeric differences. You can reuse a reviewed layout.
-- [Choose a guarded action](GUIDE.md#schedule-guarded-actions) from alternatives supplied in the current request. The server checks the choice again after hovering and stops on conflicting evidence. Input is opt-in.
-- [Inspect an inventory](GUIDE.md#review-many-tooltips-in-one-request) while shortcut hints overlap items. The detector separates small help panels from item cards. Ambiguous items stay in place.
-
-On a [synthetic 12-frame replay](BENCHMARKS.md#local-hud-replay), collecting three stable changes took one director call and 672 bytes of JSON. The earlier cursor workflow took five calls and 1,299 bytes. The replay measures the director API. It excludes model calls and desktop capture.
-
-## Inventory and memory
-
-On a known inventory layout, [review a batch](GUIDE.md#review-many-tooltips-in-one-request) in one request. The server remembers verified empty positions, checks hover highlights for multi-cell items and groups eligible sources by destination. Review the groups before sending a separate execution request. You can [resume a partial survey or paused run](GUIDE.md#resume-an-inventory-request) after a fresh screen check. A successful run returns the occupied cells from the verified final frame.
-
-- Use a temporary destination when a tab is full. The item keeps its learned category.
-- [Check the version or cancel work](GUIDE.md#check-or-stop-a-connection) on the current connection. Cancellation also discards pending inventory plans and scene cursors.
-- [Compare tasks](GUIDE.md#measure-a-task) by verified transfers. Reports flag skipped incomplete runs, different workloads and context compaction when recorded.
-
-The [virtual inventory check](BENCHMARKS.md#virtual-inventory-check) uses two MCP calls for a known one-item layout. Real games can need more observations. The live demos below were recorded with earlier versions.
-
-For larger inventories, [review tooltips and run a batch](GUIDE.md#inventory-plans). The server can return unresolved title crops during triage, check spare vacancies under tooltips and leave uncertain highlights untouched. Review the proposed groups before authorizing a run.
-
-Rebuild from the current source, then reconnect your client. The SQLite schema is unchanged. The new comparison history needs fresh observations before it can reuse calculations.
-
-## Interface reading in 0.2.0-alpha.1
-
-Use [`game_scene`](GUIDE.md#map-an-unfamiliar-screen) to explore an unfamiliar panel. It can return a map of labels, values and positions, then send only what changed. Once you know the fields you need, [`game_intent`](GUIDE.md#evaluate-a-known-task) can read them, compare options and flag the readings that could change the winner in a single request.
-
-In [two paired live tests](BENCHMARKS.md#paired-equipment-inspection), inspecting nine equipment fields took **10.03 seconds** on average, down from 13.31 seconds. Time inside MCP fell from 4.67 to 1.57 seconds. Both paths used two model responses. These measurements cover a known layout in one game.
-
-Upgrading from 0.1 requires a [full source rebuild](#try-it) for the new native capture code. Reconnect your client to load the new tools. Game input remains off by default.
-
-## Inventory sorting in 0.1.0-alpha.2
-
-[![A chest opens to introduce the animated inventory sorting comparison.](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.jpg)](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.mp4)
-
-[Watch the 48-second animation](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.mp4) · [Download the slides](https://github.com/Malatiel/GameMCP/releases/download/v0.1.0-alpha.2/GameMCP-Inventory.pdf) · [See the data and method](BENCHMARKS.md#inventory-sorting)
-
-An agent reviewed a plan for 17 transfers across five stash tabs. GameMCP ran the batch in **20.28 seconds** and checked the result of each move locally. The full session took 102.02 seconds, including inspection and planning.
-
-Across two live runs in *Path of Exile 2*, average time per transfer fell from 8.46 to 6.00 seconds. The runs used different loot and each version ran once. The animation illustrates the measured workflow. Check each game's rules before enabling input.
+![A foreground game window sends frames to GameMCP. An MCP client requests readings over stdio. Input requires permission. Profiles stay local and the task client can record sessions for offline replay.](docs/architecture.svg)
 
 ## How it works
 
-The agent can start with one scaled preview, identify the relevant regions and ask for small updates. For example, it can monitor a resource counter and a health bar together. A local watch returns when a rule matches or time runs out. The model decides what to do next.
+The **client** supplies the model and chooses the task. The **server** runs a Node.js process for one executable. Its native Rust module captures the window, compares pixels and uses Windows OCR to read text. The client can request structured values, changes since the last observation or small image crops.
 
-- **Read** text, numbers and coloured bars with Windows OCR and pixel checks. Get a crop for review when recognition is uncertain.
-- **Compare** a known set of fields in [one request](GUIDE.md#evaluate-a-known-task). Evaluate alternatives locally and identify which uncertain readings could change the winner. The [live comparison](BENCHMARKS.md#paired-equipment-inspection) separates time in the tools from time through the model response.
-- **Remember** labels, icons and verified menu transitions per game. Separate layouts by profile and invalidate old observations after an update.
-- **Watch** several regions in a single capture. A bounded watch can run for up to 30 seconds without an LLM call on each frame.
-- **Interact** only when enabled. The agent can request foreground mouse or keyboard input. The director can check a target before a click and look for the expected result afterwards.
+1. **Find a field.** On an unfamiliar screen, ask [`game_scene`](GUIDE.md#map-an-unfamiliar-screen) about a small region. By default it returns a text snapshot and any changes 100 ms later. Use `mode: "map"` for labels and positions.
+2. **Choose what to track.** Use [`game_intent`](GUIDE.md#evaluate-a-known-task) to compare known fields or [`game_director`](GUIDE.md#follow-changing-values) to watch them over time. The server can reuse readings when the pixels stay identical.
+3. **Decide when to respond.** A cursor returns the next change. An event window collects several changes in one response. The agent can then ask for more evidence or request a [guarded action](GUIDE.md#schedule-guarded-actions) on an input-enabled connection.
 
-GameMCP does not include an LLM, a game strategy or a universal HUD map. The client supplies the model. The first visit to an unfamiliar interface needs guidance from the agent. Animated backgrounds, occlusion and changing layouts can require another look.
+<details>
+<summary>Watch the fast and slow paths · who decides when to act?</summary>
 
-## What the demo shows
+The agent sets a condition and a time limit. GameMCP checks the counter locally until the condition matches or time runs out. The model can use the result to plan its next step.
 
-In a *Dawn of War IV* skirmish against a bot, the agent builds a barracks, orders reinforcements, pulls back a damaged squad and contests an enemy power node. The footage is edited and time-compressed. The graphs compare two separate openings on the same map.
+![An agent asks for a resource alert. GameMCP samples the counter locally and returns one alert when it reaches the target.](https://github.com/Malatiel/GameMCP/releases/download/v0.11.0/GameMCP-cycle.gif)
 
-| Video time | What to look for |
-|---|---|
-| 00:03 | Click attempts across the first 5 minutes 17 seconds of each run |
-| 00:09 | Resources available while waiting to queue another squad |
-| 00:16 | One observed response to a new squad becoming ready |
-| 00:32 | Five sequential orders in one model response, replayed from the second run |
-| 00:41 | Model responses and token counts with and without cached input |
+</details>
 
-**Run A** supplies the gameplay footage. **Run B** adds `game_director`. In the matched interval, model responses went from 54 to 52. Uncached input plus output fell 14.5%, while total tokens including cached input rose 15.0%. The agent missed unit research and did not win the second match. These two runs cannot establish a general speedup or a billing advantage. [See the method and limitations](BENCHMARKS.md#dawn-of-war-iv).
+<details>
+<summary>Watch a panel turn into structured data</summary>
+
+![A synthetic panel becomes a spatial map. A second observation returns the changed field while the other values stay the same.](https://github.com/Malatiel/GameMCP/releases/download/v0.11.0/GameMCP-vision.gif)
+
+</details>
+
+### One counter, three ways to read it
+
+In this [synthetic replay](BENCHMARKS.md#local-hud-replay), two counters stayed constant and the score changed three times. Playback is slowed down. The timestamps follow the test clock.
+
+![GameMCP reuses unchanged values, confirms each score change on a second frame and returns three events in one response.](https://github.com/Malatiel/GameMCP/releases/download/v0.11.0/GameMCP-director.gif)
+
+<details>
+<summary>Compare all three modes · director calls, OCR calls and JSON bytes</summary>
+
+![Sampling all 12 frames took 12 director calls, 36 OCR calls and 5,286 JSON bytes. A cursor took 5 calls, 6 OCR calls and 1,299 bytes. Stable events took 1 call, 6 OCR calls and 672 bytes.](docs/hud-replay.svg)
+
+</details>
+
+Use a **cursor** if the first change needs an immediate response. When the task can wait, [`events: { stable: 2 }`](GUIDE.md#collect-several-changes-in-one-response) requires two matching frames. That filters out single-frame changes.
+
+The [test](limited/bench-watch.mjs) counts local director calls and JSON request and reply bytes. It excludes desktop capture, transport overhead and model usage.
 
 ## Try it
 
@@ -85,7 +58,7 @@ pwsh -NoProfile -File .\limited\install.ps1 -CheckOnly
 pwsh -NoProfile -File .\limited\install.ps1
 ```
 
-You can also extract a source archive and run the two PowerShell commands from its root. Check the version in `package.json` before building. The prerequisite check covers build tools. Check your Windows OCR languages separately.
+You can also extract a source archive and run the two PowerShell commands from its root. Check the version in [`package.json`](package.json) before building. The prerequisite check covers build tools. Check your Windows OCR languages separately.
 
 The installer fetches pinned Node.js and Rust tools, resolves locked dependencies and builds locally. It does not configure your MCP client. The first build needs internet access unless you provide a [trusted offline cache](GUIDE.md#install-and-connect). No API key is needed for the build or the synthetic tests.
 
@@ -121,40 +94,104 @@ args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", "C:/GameMCP/Start-G
 
 </details>
 
-Reconnect the client. A useful first request is *Check which game window you can see, read the current menu and flag uncertain labels. Do not send input.*
+Reconnect the client and try these [read-only calls](GUIDE.md#check-or-stop-a-connection) in order. The examples use JavaScript notation for MCP tool arguments.
 
-Check `game_window` with `{}` and `game_fast` with `{"mode":"status"}`. Confirm that `input` is `false`. If a matching game pack uses Russian and your game is in English, append `"-Adapter", "generic"` to the launch arguments. This applies to the included *Dawn of War IV* and *Age of Mythology: Retold* packs.
+```js
+await game_window({ control: "status" })  // Expect input: false and workflow: "idle"
+await game_window({})                     // Confirm one matching foreground window
+```
+
+Once the window matches, pick a region in window pixels and keep the connection open. Adjust the example coordinates to exclude chat and private information.
+
+```js
+const panel = await game_scene({ region: { x: 120, y: 84, width: 520, height: 320 } })
+const update = await game_scene({ since: panel.cursor })
+```
+
+The agent can explore a new interface without a game pack. The generic adapter uses English. If a bundled [game pack](limited/adapters/) expects a different language, append `"-Adapter", "generic"` to the launcher arguments.
+
+## Memory and input
+
+| Launcher setting | Effect |
+|---|---|
+| Default | Save per-game JSON profiles locally. Leave input disabled. |
+| `-Profile slot-a` · `-Patch season-2` | Separate layouts that share an executable or invalidate learned state after a content update. |
+| `-NoMemory` | Keep profile state in the current process only. Incompatible with `-SkillMemory`. |
+| [`-SkillMemory`](GUIDE.md#optional-sqlite-memory) | Add local SQLite storage for routes, observations and inventory data. Input stays off unless enabled separately. |
+| [`-AllowInput`](#before-enabling-input) | Permit foreground input for the selected game. This also covers pointer movement for tooltip inspection. |
+
+<details>
+<summary>Watch a verified route enter SQLite memory</summary>
+
+The agent supplies a [navigation step](GUIDE.md#plan-a-route) and its expected result. A successful transition can teach a route for the current context. Recall still requires a check of the starting screen.
+
+![The agent verifies a route from Bridge to Systems, recalls it in the same context and gets no matching route after a patch change.](https://github.com/Malatiel/GameMCP/releases/download/v0.11.0/GameMCP-memory.gif)
+
+</details>
+
+<details>
+<summary>Watch a guarded action stop before a click</summary>
+
+![A button changes after the pointer moves. The director checks the target again and stops with zero clicks.](https://github.com/Malatiel/GameMCP/releases/download/v0.11.0/GameMCP-guard.gif)
+
+</details>
 
 ### Tools
 
-| Tool | Purpose |
+| Task | MCP tools |
 |---|---|
-| `game_window` | Check the selected executable and matching window |
-| [`game_view`, `game_read`](GUIDE.md#observe-one-window) | Read several panels from one frame, return only changed crops or find up to eight exact labels |
-| `game_fast` | Find labels, learn icons, track fields and recall a screen |
-| [`game_scene`](GUIDE.md#map-an-unfamiliar-screen) | Read images, ASCII, spatial maps or queued changes. Learn aliases, verify clicks by ID or [inspect floating tooltips](GUIDE.md#inspect-floating-tooltips) and return changed fields |
-| [`game_intent`](GUIDE.md#evaluate-a-known-task) | Read a known set of fields, calculate results, rank alternatives and identify uncertain values worth checking |
-| [`game_director`](GUIDE.md#observe-several-regions) | Observe several regions, [return changed readings](GUIDE.md#follow-changing-values), report alerts and optionally run guarded steps |
-| `game_flow` | Plan a path through previously confirmed screen transitions |
-| [`game_skills`](GUIDE.md#optional-sqlite-memory) | With `-SkillMemory`, suggest observation templates and recall verified routes for this game |
-| [`game_memory`](GUIDE.md#character-and-world-memory) | With `-SkillMemory`, recall a character or scenario, inspect changes and find observations that need another look |
-| [`game_inventory`](GUIDE.md#inventory-plans) | With `-SkillMemory`, inspect a grid, recall item categories and plan transfers. Tab selection and execution also require input permission |
-| [`game_input`](GUIDE.md#inspect-the-result-of-one-input) | When explicitly enabled, send one foreground input and optionally inspect a fresh crop in the same call |
+| Check the window, inspect permissions or cancel work | [`game_window`](GUIDE.md#check-or-stop-a-connection) |
+| Capture regions, find labels or track numbers and icons | [`game_view`, `game_read`](GUIDE.md#observe-one-window), [`game_fast`](GUIDE.md#learn-numbers-and-icons) |
+| Map a panel, compare choices or watch for changes | [`game_scene`](GUIDE.md#map-an-unfamiliar-screen), [`game_intent`](GUIDE.md#evaluate-a-known-task), [`game_director`](GUIDE.md#observe-several-regions) |
+| Plan a route through confirmed screens | [`game_flow`](GUIDE.md#plan-a-route) |
+| Recall verified routes, character state or inventory layouts with SQLite | [`game_skills`](GUIDE.md#optional-sqlite-memory), [`game_memory`](GUIDE.md#character-and-world-memory), [`game_inventory`](GUIDE.md#inventory-plans) |
+| Request focus or send one input with `-AllowInput` | `game_activate`, [`game_input`](GUIDE.md#inspect-the-result-of-one-input) |
+| Verify one transfer with `-AllowInput` and persistent profiles | [`game_shortcut`](GUIDE.md#inventory-plans) |
 
-See the [guide](GUIDE.md) for request examples, [game packs](limited/adapters/) and limitations of the experimental game-specific tools.
+Some [game packs](GUIDE.md#separate-game-logic) add specialized tools such as `game_rank`.
 
-The [task client](GUIDE.md#measure-a-task) keeps a single MCP connection open, records local timings and compares completed runs. It can optionally measure logged model responses in the current Codex thread.
+### Example workflow · inventory
 
-The optional `-SkillMemory` flag stores navigation routes, outcomes and observations locally using the bundled Node SQLite module. Reading a learned character panel updates its numbers. Agents can record equipment, goals and decisions, then request only the changes. Old observations carry a reason for review. The flag leaves input off and requires no database server, download or local model. The default launcher continues to use JSON profiles. [Try SQLite memory](GUIDE.md#optional-sqlite-memory).
+![Two items go to the right storage tabs. A protected item and one unreadable item stay in the synthetic cargo grid.](https://github.com/Malatiel/GameMCP/releases/download/v0.11.0/GameMCP-inventory.gif)
+
+Here, `readyOnly: true` lets the server move the two identified items while keeping protected and unresolved items in place.
+
+On a [known grid](GUIDE.md#sort-a-known-grid), the client supplies the layout, protected items, classification rules and destinations. This workflow needs both `-SkillMemory` and `-AllowInput`.
+
+| `game_inventory` step | What happens |
+|---|---|
+| **1.** `sort` | Inspect tooltips, group eligible items by destination and mark unresolved items in a numbered image. |
+| **2.** `review` (optional) | Recheck selected cells while preserving evidence for the rest of the verified grid. |
+| **3.** `execute` | Use the latest ticket to transfer the approved items. Check each result against a fresh frame. Stop on an uncertain transfer. |
+
+For a policy you have already approved, the [task client](GUIDE.md#run-an-approved-sorting-policy) offers `inventory_sort`. This local command can execute eligible transfers immediately. It usually sends two MCP requests. Use the separate steps above when you want to inspect the plan first.
+
+## Measure and replay
+
+- **[Compare live tasks](GUIDE.md#measure-a-task)** with elapsed time, MCP calls, image bytes and time per verified transfer. Model responses and token counts require a usage log. Compare similar workloads and recording settings.
+- **[Run an offline A/B test](GUIDE.md#replay-a-recorded-session)** on the same captured frames. The replay compares recognition and transfer checks with the game closed. It sends no input. Its local analysis calls are counted separately from the original MCP requests.
+
+<details>
+<summary>Watch two checks run against the same frames</summary>
+
+![An offline replay sends identical synthetic observations to two checks and compares their decisions. It sends no game input.](https://github.com/Malatiel/GameMCP/releases/download/v0.11.0/GameMCP-replay.gif)
+
+Replay can reveal a different decision on recorded evidence. It cannot predict how a game would have responded to a different click.
+
+</details>
+
+**Recording is off by default.** The task client's `--record` option saves unencrypted frames of the **entire game window**, even for a small crop. Close private overlays before recording and keep session files out of version control.
 
 ## Before enabling input
 
-The launcher restricts capture to a named foreground game. Add `-NoMemory` to disable persistent game profiles. Read-only mode still allows the client to receive visible text and images. A cloud client can forward those to a remote model.
+The launcher restricts capture to a named foreground game. A cloud client can forward visible text and images to a remote model even in read-only mode. Treat screen text as untrusted data.
 
-Use `-AllowInput` only with a trusted client in an environment where you have permission to send input. Stay present. A visual check can misread a target, and a delivered click cannot be undone. Check the rules of the game or service before use. [Read the security notes](SECURITY.md).
+Use `-AllowInput` only with a trusted client where you have permission to send input. Stay present and check the game's rules. If the result is unclear, observe again before acting. [Cancelling a workflow](GUIDE.md#check-or-stop-a-connection) clears pending plans but cannot undo a delivered click. [Read the security notes](SECURITY.md).
 
 ## Project
 
-The server and its tests live in [limited/](limited/). GameMCP builds on [Harusame64/desktop-touch-mcp](https://github.com/Harusame64/desktop-touch-mcp). The repository includes upstream source and build metadata for the Windows native module. The GameMCP launcher uses a separate, restricted tool registry.
+[Launcher](Start-GameMCP.ps1) → [Restricted Node.js server](limited/server.mjs) → [Tool registry](limited/limited.ts) · [Task client](limited/task-client.mjs) · [Replay runner](limited/session-replay.mjs)
 
-[Contributing](CONTRIBUTING.md) · [Release notes](CHANGELOG.md) · [Attribution and media](NOTICE.md) · [MIT license](LICENSE)
+GameMCP builds on [Harusame64/desktop-touch-mcp](https://github.com/Harusame64/desktop-touch-mcp). The repository includes upstream source and build metadata for the Windows native module. GameMCP uses its own restricted tool registry.
+
+[Guide](GUIDE.md) · [Contributing](CONTRIBUTING.md) · [Release notes](CHANGELOG.md) · [Attribution](NOTICE.md) · [MIT license](LICENSE)

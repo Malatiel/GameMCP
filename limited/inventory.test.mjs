@@ -994,6 +994,308 @@ function hoverCards(f,rows,lights={}){
   };
 }
 
+const sort={...triage,mode:"sort",name:layout.name};
+
+// Two textured anchors remain visible while the background lights up.
+function texturedCards(f,rows,lights,obscured){
+  for(const id of [1,2]){
+    const r=cell(id);
+    for(let i=0;i<5;i++)f.paint(rect(r.x+3+i%2,r.y+4+i,1,1),211);
+  }
+  hoverCards(f,rows,lights);
+  const capture=f.io.frame;
+  f.io.frame=()=>{
+    const frame=capture();
+    for(let i=0;i<frame.data.length;i+=4)if(frame.data[i]===211)frame.data[i+1]=0;
+    const input=f.inputs.at(-1);
+    if(obscured&&input?.action==="hover"&&input.x===cell(obscured).x+7&&input.y===cell(obscured).y+7)
+      frame.data[(input.y*frame.width+input.x)*4+2]=240;
+    return frame;
+  };
+}
+
+test("a stopped transfer consumes its proof and keeps only untouched evidence for a new plan",async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  texturedCards(f,{1:["Berry"],2:["Dust"],4:["Personal delivery"]},{1:[1],2:[2]});
+  const first=await f.call(sort);
+  f.io.refuse=2;
+  f.io.refusal="source_unchanged";
+  const stopped=await f.call({mode:"execute",ticket:first.ticket});
+  assert.deepEqual([stopped.state,stopped.cell,stopped.uncertain,stopped.resume],["stopped",2,true,undefined]);
+  const second=await f.call(inspect);
+  assert.equal(second.restoredProofs,1);
+  assert.deepEqual(second.pendingCells,[2]);
+  await assert.rejects(f.call({mode:"plan",ticket:second.ticket,labels,routes}),/protected/i);
+  const plan=await f.call({mode:"plan",ticket:second.ticket,skip:[4],labels:[labels[0]],routes});
+  assert.deepEqual(plan.groups,{red:[1]});
+  const send=f.io.call;
+  let matches=0;
+  f.io.call=async(name,args,...rest)=>{
+    if(args.mode==="transfer"){
+      const [old,dispatch,,,checks]=rest;
+      assert.equal(old,undefined);
+      assert.equal(checks.requireHover,true);
+      const before=f.io.frame(),r=cell(1);
+      const move=async(x,y)=>send("game_input",{input:{action:"hover",x,y}});
+      await move(r.x+7,r.y+7);
+      const input={before,first:f.io.frame(),last:f.io.frame()};
+      assert.equal(checks.verifyHover(input),true);
+      input.last.data[4*(r.y*160+r.x)]++;
+      assert.equal(checks.verifyHover(input),false);
+      await move(2,2);
+      matches++;
+      dispatch();
+    }
+    return send(name,args,...rest);
+  };
+  const done=await f.call({mode:"run",ticket:plan.ticket});
+  assert.deepEqual([matches,done.state,done.done,done.metrics.restoredProofs],[1,"complete",[1],1],done.reason);
+  assert.deepEqual(f.transfers.map(r=>r.id),[2,1]);
+  const again=await f.call(inspect);
+  assert.equal(again.restoredProofs,undefined);
+  assert.deepEqual(again.pendingCells,[2]);
+  f.paint(cell(2),0);
+  assert.equal((await f.call(inspect)).pendingCells,undefined);
+});
+
+test("an unobstructed sibling can aim a reviewed rectangle and still verifies its entire footprint",async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  texturedCards(f,{1:["Dust"],2:["Dust"],4:["Personal delivery"]},{1:[1,2],2:[1,2]},1);
+  const seen=await f.call({...sort,footprints:[{cell:1,width:2,height:1}]});
+  f.io.afterMove=()=>{f.paint(cell(1),0);f.paint(cell(2),0)};
+  const out=await f.call({mode:"execute",ticket:seen.ticket});
+  assert.deepEqual([out.state,out.done,out.metrics.alternatePoints],["complete",[1],1],out.reason);
+  assert.deepEqual(f.transfers.map(r=>r.id),[2]);
+});
+
+for(const change of ["pixel","age","catalogue","origin","window","reset"])test("recovery discards stale evidence on "+change,async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  texturedCards(f,{1:["Berry"],2:["Dust"],4:["Personal delivery"]},{1:[1],2:[2]});
+  const seen=await f.call(sort);
+  f.io.refuse=2;
+  assert.equal((await f.call({mode:"execute",ticket:seen.ticket})).uncertain,true);
+  assert.equal((await f.call(inspect)).restoredProofs,1);
+  if(change==="pixel")f.paint(rect(cell(1).x-1,cell(1).y,1,1),66);
+  if(change==="age")f.advance(180000);
+  if(change==="catalogue"){
+    const other=f.open();
+    const snapshot=await other.call(inspect);
+    await other.call({mode:"plan",ticket:snapshot.ticket,routes,labels,...policy});
+  }
+  if(change==="origin")f.io.origin=[30,50];
+  if(change==="window")f.live.scope="another";
+  if(change==="reset")f.reset();
+  assert.equal((await f.call(inspect)).restoredProofs,undefined);
+  assert.deepEqual(f.transfers.map(r=>r.id),[2]);
+});
+
+test("text-only sort and review keep unresolved ids and never render review images",async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  hoverCards(f,{1:["Berry Dust"],4:["Personal delivery"]});
+  const seen=await f.call({...sort,preview:false});
+  assert.deepEqual(seen.atlas.map(row=>row.id),[1,2]);
+  assert.equal(seen.images,undefined);
+  const retry=await f.call({mode:"review",ticket:seen.ticket,cells:[2]});
+  assert.deepEqual(retry.atlas.map(row=>row.id),[1,2]);
+  assert.equal(retry.images,undefined);
+  assert.deepEqual(retry.protected,[4]);
+});
+
+test("a full grid routes a reviewed footprint once and verifies the new tab before dispatch",async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  hoverCards(f,{1:["Dust"],2:["Dust"],4:["Personal delivery"]});
+  const seen=await f.call({...sort,footprints:[{cell:1,width:2,height:1}]});
+  const grid={x:1,y:42,columns:2,rows:2,pitch:20};
+  const space=[{grid,tab:"blue",empty:[1,3],fallback:"red"},{grid,tab:"red",empty:[1,3]}];
+  const send=f.io.call;
+  f.io.call=async(name,args,...rest)=>{
+    const result=await send(name,args,...rest);
+    if(args.input?.action==="mouse-left")
+      f.paint(rect(23,44,16,36),args.input.x===tabs[0].x?125:0);
+    return result;
+  };
+  f.io.afterMove=()=>f.paint(cell(2),0);
+  const out=await f.call({mode:"execute",ticket:seen.ticket,space});
+  assert.deepEqual([out.state,out.done,out.rerouted],["complete",[1],[{id:1,tab:"red"}]]);
+  assert.deepEqual(f.transfers.map(v=>[v.id,v.tab]),[[1,100]]);
+});
+
+test("one review reads only the missing card, retains hover proof and cannot release a protected item",async t=>{
+  const f=fixture(t),rows={1:["Berry"],4:["Personal delivery"]};
+  await f.prepare();
+  hoverCards(f,rows,{1:[1]});
+  const first=await f.call(sort);
+  assert.deepEqual([first.groups,first.protected,first.unread],[{red:[1]},[4],[2]]);
+  assert.deepEqual(first.atlas.map(r=>r.id),[2]);
+  assert.equal(first.atlas[0].iconOnly,true);
+  assert.equal(first.images.length,1);
+  assert.equal(first.memory.hoverProofs,1);
+  assert.equal(first.metrics.hovers,8); // one retry for the missing tooltip
+  const execute={mode:"execute",ticket:first.ticket};
+  assert.deepEqual((await f.call(execute)).blocked,[2]);
+  assert.deepEqual(f.transfers,[]);
+  await assert.rejects(f.call({...execute,labels:[labels[1]]}),/protected/i);
+  for(const cells of [[1],[4],[2,2]])await assert.rejects(f.call({mode:"review",ticket:first.ticket,cells}),/unresolved/);
+  await assert.rejects(f.call({mode:"review",ticket:first.ticket,watch:rect(1,32,145,60)}),/narrow/);
+  rows[2]=["Dust"];
+  const second=await f.call({mode:"review",ticket:first.ticket});
+  assert.deepEqual([second.metrics.hovers,second.memory.retained,second.memory.hoverProofs],[2,2,1]);
+  assert.deepEqual([second.groups,second.protected,second.atlas],[{red:[1],blue:[2]},[4],[]]);
+  await assert.rejects(f.call(execute),/mismatch/);
+  const send=f.io.call,proofs=[];
+  f.io.call=(name,args,...rest)=>{
+    if(args.mode==="transfer")proofs.push(rest[0]);
+    return send(name,args,...rest);
+  };
+  const done=await f.call({mode:"execute",ticket:second.ticket});
+  assert.deepEqual([done.state,done.done,done.remaining],["complete",[2,1],[4]]);
+  assert.equal(proofs[0],undefined);
+  assert.match(proofs[1],/^[a-f0-9]{64}$/);
+  await assert.rejects(f.call({mode:"execute",ticket:second.ticket}),/again|used/);
+  assert.equal(f.transfers.length,2);
+});
+
+for(const changed of [[],[1]])test("review cannot split a conflicting highlight away from a protected neighbour "+JSON.stringify(changed),async t=>{
+  const f=fixture(t),lights={1:[1,2],2:[2]};
+  await f.prepare();
+  hoverCards(f,{1:["Berry"],2:["Dust","Personal delivery"]},lights);
+  const seen=await f.call({...sort,skip:[4]});
+  assert.deepEqual(seen.ambiguous,[1,2]);
+  lights[1]=changed;
+  const again=await f.call({mode:"review",ticket:seen.ticket,cells:[1]});
+  assert.deepEqual([again.groups,again.held,again.protected],[{},[1,2,4],[2]]);
+  await assert.rejects(f.call({mode:"execute",ticket:again.ticket,labels:[labels[0]],readyOnly:true}),/protected/i);
+  assert.equal(f.transfers.length,0);
+});
+
+test("keeping a reviewed item explicitly leaves no unresolved work",async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  hoverCards(f,{1:["Berry"],2:["Unclear"]});
+  const seen=await f.call({...sort,skip:[4],keep:["quest"]});
+  const out=await f.call({mode:"execute",ticket:seen.ticket,labels:[{category:"quest",cells:[2]}]});
+  assert.deepEqual([out.state,out.done,out.remaining],["complete",[1],[2,4]]);
+});
+
+test("unreadable geometry and missing routes require an explicit subset, even with cached exact matches",async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  hoverCards(f,{1:["Berry"],2:["Dust"]});
+  const seen=await f.call({...sort,routes:[routes[0],{category:"ore",tab:"gone"}]});
+  assert.deepEqual([seen.missingTabs,seen.review,seen.unread],[["gone"],[2],[4]]);
+  const execute={mode:"execute",ticket:seen.ticket};
+  const stopped=await f.call(execute);
+  assert.deepEqual([stopped.state,stopped.review,stopped.blocked],["review",[2],[4]]);
+  assert.equal(f.transfers.length,0);
+  const done=await f.call({...execute,readyOnly:true});
+  assert.deepEqual([done.state,done.done,done.unresolved,done.remaining],["partial",[1],[2,4],[2,4]]);
+});
+
+test("sort keeps protected footprints out of the atlas and rejects caller-supplied releases",async t=>{
+  const f=fixture(t),ticket=await f.survey();
+  hoverCards(f,{1:["Rare"],2:["Dust","Personal delivery"],4:["Berry"]});
+  const start=await f.call({...triage,mode:"sort",ticket,routes,footprints:[{cell:1,width:2,height:1}]});
+  assert.deepEqual([start.protected,start.held,start.atlas,start.images],[[2],[1,2],[],undefined]);
+  for(const mode of ["sort","execute","review"])assert.throws(()=>readOnly.parse({mode}));
+  const action={mode:"execute",ticket:start.ticket};
+  for(const fields of [{labels:[labels[0]]},{overrides:[{tab:"red",cells:[2]}]},{routes},{footprints:[]}]){
+    await assert.rejects(f.call({...action,...fields}),/protected|arguments/i);
+  }
+  const done=await f.call(action);
+  assert.deepEqual([done.done,done.remaining],[[4],[1,2]]);
+});
+
+test("a deferred move cannot replay across chunks or teach its category, and informs a later sort",async t=>{
+  const f=fixture(t),ticket=await f.survey();
+  const rows={1:["Berry"],2:["New card"],4:["Personal delivery"]};
+  hoverCards(f,rows);
+  const start=await f.call({...triage,mode:"sort",ticket,routes});
+  const send=f.io.call;
+  let declined=false;
+  f.io.call=(name,args,...rest)=>{
+    if(args.mode==="transfer"&&!declined){
+      declined=true;
+      throw Object.assign(Error("Ambiguous tint"),{beforeTap:true,code:"AIM_UNVERIFIED"});
+    }
+    return send(name,args,...rest);
+  };
+  const part=await f.call({mode:"execute",ticket:start.ticket,labels:[labels[1]],maxItems:1});
+  assert.deepEqual([part.state,part.items,part.deferred,part.exceptions],["paused",0,[2],[{id:2,reason:"aim_unverified"}]]);
+  const done=await f.call({mode:"execute",resume:part.resume});
+  assert.deepEqual([done.state,done.done,done.deferred,done.metrics.deferred],["partial",[1],[2],undefined]);
+  assert.deepEqual(f.transfers.map(m=>m.id),[1]);
+  const opened=f.open();
+  f.paint(cell(1),40);
+  assert.deepEqual((await opened.call(inspect)).known,{food:[1]});
+  rows[2]=["Dust"];
+  const next=await opened.call(sort);
+  assert.deepEqual(next.warnings,[{id:2,reason:"aim_unverified",hint:"recheck_hover",count:1}]);
+  assert.deepEqual((await opened.call({mode:"execute",ticket:next.ticket})).done,[2,1]);
+  f.paint(cell(2),80);
+  assert.equal((await opened.call(sort)).warnings,undefined);
+});
+
+test("a confirmed icon survives reopening as a suggestion but never authorizes a changed stack",async t=>{
+  const f=fixture(t),rows={1:["Berry"]};
+  const paint=bg=>{
+    const r=cell(1);
+    f.paint(r,bg);
+    f.paint(rect(r.x+5,r.y,4,14),238);
+    f.paint(rect(r.x,r.y+5,14,4),238);
+  };
+  paint(40);
+  const ticket=await f.survey();
+  hoverCards(f,rows);
+  const start=await f.call({...triage,mode:"sort",ticket,routes,skip:[2,4]});
+  const done=await f.call({mode:"execute",ticket:start.ticket});
+  assert.deepEqual(done.done,[1]);
+  paint(48);
+  rows[1]=["Unknown"];
+  const opened=f.open();
+  const next=await opened.call({...sort,skip:[2,4]});
+  assert.deepEqual(next.groups,{});
+  assert.deepEqual(next.atlas[0].hint,{kind:"visual",category:"food"});
+  const decision=await opened.call({mode:"execute",ticket:next.ticket});
+  assert.deepEqual([decision.state,f.transfers.length],["review",1]);
+  rows[1]=["Berry","Personal delivery"];
+  const locked=await opened.call({mode:"review",ticket:next.ticket});
+  assert.deepEqual([locked.protected,locked.atlas,locked.images],[[1],[],undefined]);
+});
+
+test("space preflight skips an ambiguous destination and still verifies the independent transfer",async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  hoverCards(f,{1:["Berry"],2:["Dust"],4:["Personal delivery"]});
+  const seen=await f.call(sort);
+  const spec={tab:"blue",grid:{x:1,y:42,columns:2,rows:1,pitch:20},empty:[1,2]};
+  const action={mode:"execute",ticket:seen.ticket};
+  await assert.rejects(f.call({...action,space:[spec,spec]}),/duplicate/i);
+  f.paint(rect(24,46,12,12),120);
+  const done=await f.call({...action,space:[spec]});
+  assert.deepEqual([done.state,done.done,done.exceptions],["partial",[1],[{id:2,reason:"space_unknown"}]]);
+  assert.deepEqual(f.transfers.map(m=>m.id),[1]);
+});
+
+for(const change of ["grid","patch","clock","scheme"])test("execute rejects stale "+change+" before input",async t=>{
+  const f=fixture(t);
+  await f.prepare();
+  hoverCards(f,{1:["Berry"],2:["Dust"],4:["Personal delivery"]});
+  const seen=await f.call(sort),n=f.inputs.length;
+  if(change==="grid")f.paint(cell(4),222);
+  if(change==="patch")f.live.patch="different";
+  if(change==="clock")f.advance(180001);
+  if(change==="scheme")f.live.scheme="keyboard-mouse.other";
+  const attempt=f.call({mode:"execute",ticket:seen.ticket});
+  if(change==="grid")assert.equal((await attempt).diagnostics.code,"source_changed");
+  else await assert.rejects(attempt,/again/i);
+  assert.deepEqual([f.inputs.length,f.transfers.length],[n,0]);
+});
+
 test("one triage and one run handle a known layout, including an incorrectly memorised protected item",async t=>{
   const f=fixture(t);
   await f.prepare();

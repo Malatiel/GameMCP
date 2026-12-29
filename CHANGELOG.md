@@ -1,5 +1,20 @@
 # Release notes
 
+## 0.11.0
+
+- Added a text-only task-client command for approved inventory rules and one optional fallback per plain destination grid. A second tab requires its own live vacancy check.
+- Added short-lived full-footprint checks for reviewed items. A confirmed alternative hover point can be used within a multi-cell item. A fresh plan can reuse evidence for untouched items after a stop.
+- Added replay of pre-click comparisons, an offline analyzer for annotated older sessions, and a bounded decoded frame cache with separate loading and computation counters.
+- Added `sort`, optional `review` and `execute` to `game_inventory`. The client checks a grouped plan and one numbered image of unresolved sources. Each review retains prior evidence on the same verified grid.
+- Scoped positive matches to whole OCR rows in the new workflow. Protective phrases still apply across the entire reading. An icon match alone cannot authorize a transfer.
+- Added optional destination grid checks, bounded visual hints and expiring failure records. Confirmed moves update the catalogue. Conflicting highlights, missed readings and uncertain clicks have distinct outcomes.
+- Added adaptive checks on supported capture streams. Two stable local observations can shorten a wait before the full transfer verification.
+- Added read-only task comparisons against a selected historical run. The report includes encoded image bytes and time outside the sum of RPC durations.
+- Added opt-in task recording and offline comparison of native crops, tooltip detection, empty references and transfer evidence. Replay separates the original task RPCs from local analysis calls.
+- Updated the architecture diagram and added seven synthetic walkthroughs to the README. The animations are separate release assets.
+
+Rebuild and reconnect to use the new modes. No new packages or SQLite migration are required. The server can read 0.10.0 catalogues. Use a separate profile for an older binary because its strict validator may reject newly added catalogue fields.
+
 ## 0.10.0
 
 ### Observations and guarded actions

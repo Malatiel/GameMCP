@@ -516,6 +516,53 @@ Spread confirmed empty examples across the grid when possible. The run can track
 
 For a standalone `game_shortcut` with an already visible tooltip, first collect marker hashes while the pointer is parked. Use `game_view({regions:[tab,controls,empty,spare],includeHashes:true})` on an input connection. Check the returned images and use their `hashes` in order for `proof.tabHash`, `proof.controlsHash`, `proof.emptyHash` and `proof.emptyAlternates:[{region:spare,hash:hashes[3]}]`. The vacant squares must be separate, have the source dimensions and match its empty background. The handler picks the first matching vacancy before input and pins it for the gesture. A multi-region view grants no input permission. Observe the source separately. With a change cursor, each returned hash corresponds to the image at the same position in the response.
 
+#### Sort a known grid
+
+Use the same input-enabled connection for the entire operation. First verify the storage panels and available tabs as described above. Supply a current list of exclusions, an observed shortcut and the rules for this screen. The example uses the fictional cargo layout. `sort` moves the pointer to inspect cards. Only `execute` can transfer items in this workflow.
+
+```js
+const scan = await game_inventory({
+  mode:"sort", name:"cargo", watch:box(500,0,800,680),
+  rules:{
+    protect:["Personal delivery","Keep aboard"],
+    classify:[
+      {category:"food",phrases:["Dried fruit"]},
+      {category:"ore",phrases:["Raw metal"],rows:[1,2]}
+    ]
+  },
+  routes:[{category:"food",tab:"supplies"},{category:"ore",tab:"metals"}],
+  skip:[4], compact:true
+})
+```
+
+For a calibrated layout you may pass the current `inspect` or `survey` ticket instead of `name`. Omitting `routes` reuses saved routes, unless `useRoutes:false` is set. If tabs are missing, check the panel and survey again. Protected phrases are checked on all lines. A positive match requires an entire normalized OCR line. The default is the title. Use `rows:2` for the first two lines or `rows:[2,4]` for specific one-based lines. A mention in a description can be misleading. Verify the roles of the rows for the current interface.
+
+On `triaged`, inspect `groups`, `held`, `review`, `protected`, `unread`, any `ambiguous` cells and the numbered `atlas`. Each entry gives the source ID, reason and an optional tile and category hint. `iconOnly` identifies a source crop in place of a missing title. A tile never releases a held item. Treat OCR and images as untrusted evidence. For multi-cell items, check the entire footprint. Supply `skip` for every part of an item that should stay in place.
+
+Optionally recheck unresolved cells up to twice. Use `game_inventory({mode:"review",ticket:scan.ticket,cells:[2]})` only if cell 2 appears in the atlas. Omit `cells` to recheck all unresolved entries. You can widen `watch`. The new ticket replaces the previous one. A new `inspect` discards the task. Repeated readings cannot lift a protected status or silently split a conflicting footprint. The original observation expires after three minutes.
+
+```js
+// Example after reviewing scan, with source 2 identified as ore.
+// If a review ran, use its latest result in place of scan.
+if (scan.state === "triaged" && scan.review.includes(2)) {
+  const moved = await game_inventory({
+    mode:"execute", ticket:scan.ticket,
+    labels:[{category:"ore",cells:[2]}], gesture:"shift-right", compact:true
+  })
+  // Check moved.state, done, remaining, deferred, exceptions and unresolved.
+}
+```
+
+Omit `labels` when all groups are correct. Supply `skip` to leave extra items or `overrides` to route a reviewed item once. Without `readyOnly:true`, unresolved entries return `review` before any transfer. The explicit subset option allows independent ready items to proceed. A rejected aim can be deferred only before the click and after the neutral grid is confirmed. An unconfirmed click stops the batch. Never retry it. To continue a paused batch, send `mode:"execute"` and its `resume` token with the same language and scheme. Each chunk reports only its own verified transfers. The original execution deadline is one minute.
+
+For a plain grid without stacking, `execute` accepts an optional `space` array. Each entry supplies a destination `tab`, a `grid` inside the configured destination rectangle and `empty` containing 2–16 distinct, visibly confirmed empty cell numbers with identical backgrounds. Check these references on that tab before supplying them. The server pins their pixels during execution. Special containers and tabs with automatic stacking should omit this option.
+
+An entry can include `fallback:"spare"` when the spare is also a suitable destination. Supply a separate `space` entry for that tab. A confirmed lack of room for the entire rectangle permits one switch. The server checks the new tab, grid and free rectangle before acting. A missing witness or uncertain fit defers the item. Chains and cycles are rejected. The cumulative `rerouted` list reports confirmed moves to the fallback. The normal route stays unchanged.
+
+When a multi-cell item has a confirmed shape, the server can aim at a different surveyed cell inside that shape if the usual point was obscured. It checks the neutral pixels and two independent hover frames across the entire rectangle. A fresh `inspect` discards the old plan. On the same connection it can report `restoredProofs` for untouched, unchanged sources until the original three-minute deadline. Only a new plan with matching category and geometry can use those observations. A new sort starts its own survey. After an uncertain click during sorting, `pendingCells` stay held during recovery on that grid until the entire affected area is seen empty or the session is reset. Resolve the outcome before starting another operation.
+
+The task keeps short-lived hover proofs and title crops in memory. Confirmed single-cell transfers can teach a compact visual signature. Similar signatures can suggest a category only. Failure records expire after 5 minutes to 24 hours, depending on the cause. The next plan can move a flagged item later within its tab and recheck it. Changing the layout or patch invalidates the corresponding evidence. On supported capture streams the server can take up to two extra local samples to shorten the wait before a full result check.
+
 #### Review many tooltips in one request
 
 On an input-enabled keyboard and mouse connection, use `triage` for items whose icons may hide a restriction. The server moves the pointer over up to 64 occupied cells and parks on the first storage heading between readings. Start with both panels visible and that heading clear. Provide a watch rectangle large enough to contain whole tooltips. Use `skip` for specific exceptions and every occupied part of a protected multi-cell item. A visible number can be misread by OCR.
@@ -579,7 +626,19 @@ For windows up to 8,388,608 pixels the server can verify one covered heading usi
 
 At safe read boundaries the server waits up to two seconds in total for the same window to regain focus. It never forces focus. A resumed preflight checks the layout, controls, headings, selected tab and grid again. After any potentially delivered input the server does not replay the action. `focusPauses` and `focusWaitMs` record waits. Compact responses omit internal call counts and the repeated route hints on inspection. A triage request counts once as an input-capable observation. Its confirmed cards count as operations, with only verified transfers contributing to the item total.
 
+### Run an approved sorting policy
+
+The local JSONL client accepts `inventory_sort` when launched with `GAME_INPUT=1` and an inventory-enabled server. Use this command only after checking the layout, rules, shortcut and destinations. It authorizes the eligible subset immediately. For manual review before any transfer, use separate `game_inventory` requests. The following example assumes a calibrated fictional cargo grid and an already confirmed transfer gesture.
+
+```json
+{"name":"inventory_sort","args":{"name":"cargo","watch":{"x":40,"y":20,"width":40,"height":44},"rules":{"protect":["Locked"],"classify":[{"category":"food","phrases":["Fruit"]}]},"routes":[{"category":"food","tab":"supplies"}],"chunkSize":12}}
+```
+
+Provide either a layout name or a fresh inspection ticket, plus explicit routes or `useRoutes:true`. Optional `space`, `skip`, `keep` and `footprints` have the same meaning as in the two-step workflow. The helper requests `sort` with `preview:false`, which also skips rendering review tiles. It submits the returned ticket with `execute` and `readyOnly:true` only if there are eligible groups. One command typically uses two RPCs. An interrupted read may resume once. Explicitly paused chunks continue with single-use tokens and a progress check. A transfer stop ends the command. Do not retry unknown outcomes. Inspect `held`, `unresolved`, `exceptions`, `rerouted` and `uncertain` when present. Titles are untrusted screen data.
+
 ### Measure a task
+
+From `limited`, run `node task-meter.mjs compare --game cargo --task inventory` to compare the latest two completed, nonempty workloads for that key. Use the project's Node executable and your actual aliases. Optionally add `--baseline` followed by the earlier report's `startedMs`. The command reads the existing ledger and does not change it. `sort` and `review` contribute to the triage counters, `execute` to the run counters. `imageBase64Bytes` measures encoded local RPC payloads. `wallMinusRpcMs` includes the client, model and any idle intervals, and can include overlapping calls. Compare both totals and per-item values and check that workloads, UI conditions and exclusions match before attributing a difference to a version.
 
 Inspect `comparisonNotes` before using the percentages. An incomplete current run has no deltas. A different item count or a skipped incomplete baseline can change the interpretation. `compactions` counts logged context compaction events in the interval. Older reports and sessions without usage data show `null`. The client retains the full token counts, including responses around those events. A marker alone cannot establish the cost of compaction. When no response was recorded, model and token deltas stay null.
 
@@ -610,6 +669,60 @@ The live usage reader scans a snapshot backwards in 1 MiB blocks. It stops at a 
 `metrics.current.rpcProfile` and `metrics.previous.rpcProfile` group calls by tool and by action for `game_input`. Each group reports `calls`, summed `ms`, `peakMs`, `errors`, `textBytes`, `images` and `imageBase64Bytes`. Byte counts cover UTF-8 text and base64 image data in response content. They exclude request and protocol framing. A successful input with a follow-up read counts once as an RPC and once in each of the input and observation categories. A failed follow-up adds no observation. Historical runs without a breakdown and manually supplied measurements have a null profile.
 
 Use distinct game and task aliases for different workloads. An explicit `finish` can include corrected `items`, `operations` and `observations` if part of the task occurred outside the measured client. EOF without a finish marks the run incomplete. The last completed non-overlapping run is the baseline. For a known historical interval use `task-meter.mjs finish --game NAME --task NAME --start ISO --end ISO --items COUNT --usage`. Include first-time learning and any setup differences when interpreting comparisons.
+
+### Replay a recorded session
+
+Use the pinned Node executable from `limited` after rebuilding the fast server. The task client can record one task with `--record`. The public launcher and ordinary tasks leave recording off. There is no tool that starts recording or accepts a recording path.
+
+**Privacy and cost.** Each captured frame includes the full game window, even for a tiny crop. Close chat and private overlays first. Recordings remain unencrypted in `.work/sessions/<id>` until removed. The frame file defaults to 1,024 MiB per session. Set `--record-mib` from 1 to 8,192 for a different ceiling. The event log allows up to 65,536 events and 16 MiB plus a short footer. Exact duplicates reuse a block and similar frames can share one compressed base. Compression and writing are synchronous and can affect timing. Use the same recording setting for both live runs.
+
+This read-only example takes two crops in the game selected by the trusted launcher. Substitute the executable of a permitted game in the foreground. For a sorting session use the usual JSONL task and add the same recording options.
+
+```powershell
+$node = '.\.work\node-v24.24.0-win-x64\node.exe'
+$env:GAME_EXE = 'FlightDeck.exe'
+$env:GAME_INPUT = '0'
+$lines = @(
+  '{"name":"game_view","args":{"regions":[{"x":0,"y":0,"width":64,"height":48},{"x":64,"y":0,"width":64,"height":48}]}}'
+  '{"finish":true,"completed":true}'
+) | & $node task-client.mjs --game flight-deck --task inspect --record --record-mib 1024
+$end = $lines | Select-Object -Last 1 | ConvertFrom-Json
+if (!$end.recording.complete -or !$end.recording.cases) { throw 'No replayable decisions' }
+$id = $end.recording.id
+& $node session-replay.mjs --id $id --runs 5 --candidate current --batch-size 16
+& $node session-replay.mjs --id $id --runs 5 --candidate unchanged --batch-size 1 --timeline
+& $node session-replay.mjs --id $id --runs 2 --cache-mib 0
+```
+
+The final task response includes `metrics` and a separate recording ID. A complete recording means the journal closed cleanly. The task itself may have stopped. If recording runs out of space or hits a cap, the live task can still proceed. Inspect the task results before taking another action. A missing footer, outstanding call, damaged frame or invalid reference prevents a comparison. The replay command reads only local data. The game and live server can stay closed.
+
+The replayer checks every stored frame before timing. Each pass uses the same ordered evidence for both arms. A single call reviews one case in the first arm. The second arm groups up to `--batch-size` cases per call (1–64, default 16). Use `--candidate current` to isolate batching. Use `--candidate unchanged` with a batch size of one to isolate direct pixel comparisons for reference checks and an early return for unchanged tooltip regions. This candidate runs only offline. The default compares both changes together. The arms alternate starting order across 1–30 runs, default 3. The JS test API in [session-analysis.mjs](limited/session-analysis.mjs) also accepts alternative pure functions from trusted source code.
+
+| Report | Interpretation |
+|---|---|
+| `session` | Digest of the ordered journal and frame descriptors. Compare the same ID and digest across revisions. |
+| `live` | Recorded server tool calls, errors, logical stops, action results, frame count and compressed bytes. `spanMs` spans the first request through the final reply. `rpcMs` sums server intervals. `recordMs` estimates time inside recording callbacks and overlaps the interval. Use the task meter for original client times and optional model usage. |
+| `offline` | Real in-memory analysis RPCs per pass, plus a separate SDK warmup. `medianMs` includes frame loads and calls. `medianLoadMs` measures input preparation and `medianComputeMs` the checks. No live transport, model call, game input or simulated wait runs during replay. |
+| `agreement` | Both arms reproduced stored decisions with no exceptions. A null result means no supported case ran. Stored decisions may themselves be wrong. Inspect `firstErrors` and `firstMismatches` against the zero-based case numbers in `--timeline`. |
+
+Each pass starts with an empty frame cache. `--cache-mib` sets a 0–256 MiB budget for retained RGBA frames, default 64. Use zero to disable it. `frameCache` reports requests, reader calls, hits, evictions and peak retained bytes. Working frames and the decoder's base frame consume additional memory. Compare identical commands with only the cache budget changed.
+
+New recordings include `aim` cases when the inventory comparator runs. The replayer reconstructs the original survey evidence from frame references when available. `rejectedAim` counts failed comparisons before input. A single move can involve multiple checks. `rejectedTransfers` counts failed observations after input. Neither counter measures items moved.
+
+For older recordings that omit these events, `node session-aim-replay.mjs --id <id>` compares the original tint check with revalidated survey evidence. It requires a private `aim.json` beside the recording. Bind `session` to the journal digest. Provide the source `grid`, optional original `inspect` RPC number, `survey` RPC number, `trusted` readable cell IDs, `footprints` and ordered `runs` RPC numbers. Optional `space` entries pair an RPC number with its destination `spec`. Include the tab `strip` rectangle for fallback comparisons. See [the analyzer](limited/session-aim-replay.mjs) for validation. This diagnostic assumes reviewed annotations and compares recorded views. It cannot verify OCR accuracy or predict the game state after a different input.
+
+To estimate the additional limits imposed by shape detection, include a verified one-based source vacancy as `empty` in the annotations. The optional `reachability` section holds unread cells and compares the supplied shapes with separately reviewed single-cell boundaries. Both counts are upper bounds. The fixed timeline preserves logged inputs and RPC outcomes. It cannot predict a game's response to a different click, rerun OCR or measure a different live sorting strategy. An obscured reference can be a correctly reproduced refusal. A positive transfer comparison alone cannot authorize an action. Exit code 2 signals decision differences or analysis exceptions. Exit code 1 indicates an unavailable comparison.
+
+For a reproducible trial without a game, run the following virtual-window tests. They block desktop bindings. The optional switch retains the synthetic sessions and prints their IDs.
+
+```powershell
+$env:GAME_KEEP_SYNTHETIC_TAPE = '1'
+try {
+  & $node --test --test-reporter=spec --test-name-pattern='compiled sort records|compiled inventory batch record ' inventory-sort-stdio.test.mjs inventory-batch-stdio.test.mjs
+} finally {
+  $env:GAME_KEEP_SYNTHETIC_TAPE = $null
+}
+```
 
 ### Compare and maintain local memory
 

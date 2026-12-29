@@ -1,5 +1,7 @@
 // One parked-cursor frame, one-based cells, no input or persisted pixels.
 import {createHash} from "node:crypto";
+import {channel} from "node:diagnostics_channel";
+const replay=channel("gamemcp.replay");
 
 const pixel=n=>Number.isInteger(n)&&n>=0&&n<=32767;
 const index=(n,count)=>Number.isInteger(n)&&n>=1&&n<=count;
@@ -156,8 +158,10 @@ export function referenceGuard({frame,grid,cells,hashes}){
     if(digest(frame,candidate.region)===candidate.hash)witnesses.push(candidate);
   }
   const {width,height}=frame;
+  const baseline=replay.hasSubscribers?frame:undefined;
   let neutral=true;
   return raw=>{
+    const observed=baseline&&witnesses.length?witnesses.map(w=>w.region):undefined;
     if(!validFrame(raw)||raw.width!==width||raw.height!==height)witnesses.length=0;
     for(let i=witnesses.length-1;i>=0;i--){
       const {region,hash}=witnesses[i];
@@ -165,6 +169,8 @@ export function referenceGuard({frame,grid,cells,hashes}){
       if(neutral&&i===0)witnesses.length=0;
       else witnesses.splice(i,1);
     }
+    if(observed&&raw?.width===width&&raw.height===height)
+      replay.publish({type:"reference",before:baseline,after:raw,regions:observed,primary:neutral,ok:witnesses.length>0});
     neutral=false;
     return witnesses.length>0;
   };

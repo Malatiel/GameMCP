@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {copyFileSync,mkdirSync,mkdtempSync,readdirSync,rmdirSync,unlinkSync,writeFileSync} from "node:fs";
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readdirSync,rmdirSync,unlinkSync,writeFileSync} from "node:fs";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {tmpdir} from "node:os";
@@ -11,11 +11,18 @@ import {createInterface} from "node:readline";
 // the stdio protocol. No native bindings, real profiles or desktop are loaded.
 const backend=`
 import {createInterface} from "node:readline";
+const recording=process.env.GAME_RECORD?(await import("./session-record.mjs")).startRecording(process.env.GAME_RECORD,"1.0.0"):null;
+const trace={send(){}};
+recording?.attach(trace);
 let calls=0,active;
-const respond=(id,result)=>console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+const respond=(id,result)=>{
+  trace.send({id,result});
+  console.log(JSON.stringify({jsonrpc:"2.0",id,result}));
+};
 const tools=["game_window","game_view","game_inventory","game_shortcut","game_memory","game_director","game_scene","game_input"].map(name=>({name,inputSchema:{type:"object"}}));
 for await(const line of createInterface({input:process.stdin})){
   const {id,method,params}=JSON.parse(line);
+  trace.onmessage?.({id,method,params});
   if(id===undefined)continue;
   let result;
   if(method==="initialize")result={protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"fixture",version:"1"}};
@@ -41,7 +48,10 @@ for await(const line of createInterface({input:process.stdin})){
         active=undefined;
       }
     }
-    if(name==="game_view")result={content:[text({width:42}),{type:"image",mimeType:"image/png",data:"YWJj"}]};
+    if(name==="game_view"){
+      recording?.frame({width:2,height:2,data:Buffer.alloc(16)});
+      result={content:[text({width:42}),{type:"image",mimeType:"image/png",data:"YWJj"}]};
+    }
     if(name==="game_input")result={content:[text({ok:true})]};
     if(name==="game_input"&&args.observe){
       const {action}=args.input;
@@ -73,6 +83,24 @@ for await(const line of createInterface({input:process.stdin})){
     if(name==="game_inventory"&&args.mode==="run"&&args.resume)result={content:[text({
       state:"complete",items:2,resumed:true,metrics:{samples:4,recovered:1,verificationMs:17,peakDiffPpm:200}
     })]};
+    if(name==="game_inventory"&&args.mode==="sort")result={content:[text({
+      state:"triaged",metrics:{verified:5}
+    })]};
+    if(name==="game_inventory"&&args.mode==="review")result={content:[text({
+      state:"triaged",resumed:true,metrics:{verified:7,reused:5}
+    })]};
+    if(name==="game_inventory"&&args.mode==="execute")result={content:[text(args.blocked?
+      {state:"review",items:7}:
+      args.resume?{state:"partial",items:3,resumed:true,deferred:[5,9],metrics:{deferred:1,samples:3}}:
+      {state:"paused",items:2,resume:"private",deferred:[5],metrics:{deferred:1,samples:2}}
+    )]};
+    if(name==="game_inventory"&&args.mode==="sort"&&args.preview===false)
+      result={content:[text({state:"triaged",ticket:"a".repeat(24),groups:{s:[1,2]},held:[3],review:[4],
+        unread:[],protected:[3],atlas:[{id:4,reason:"review",title:"Parcel"}],metrics:{verified:4}})]};
+    if(name==="game_inventory"&&args.readyOnly&&args.ticket==="a".repeat(24)&&args.maxItems===1)
+      result={content:[text({state:"paused",items:1,done:[1],pending:1,resume:"b".repeat(24),unresolved:[4]})]};
+    if(name==="game_inventory"&&args.mode==="execute"&&args.resume==="b".repeat(24))
+      result={content:[text({state:"partial",items:1,done:[2],resumed:true,unresolved:[4],remaining:[3,4]})]};
     if(name==="game_shortcut")result={content:[text({
       ok:false,reason:"private source path",diagnostics:{stage:"transfer",samples:1,elapsedMs:9,diffPpm:70}
     })]};
@@ -84,9 +112,19 @@ for await(const line of createInterface({input:process.stdin})){
 
 function setup(t){
   const folder=mkdtempSync(join(tmpdir(),"task-client-"));
-  const files=["task-client.mjs","task-meter.mjs","fast/meter.mjs","profile-store.mjs"];
+  const files=["task-client.mjs","task-meter.mjs","fast/meter.mjs","profile-store.mjs","session-tape.mjs"];
+  const extras=["session-record.mjs","session-frames.mjs"];
   t.after(()=>{
     const dir=join(folder,".work","task-metrics");
+    const sessions=join(folder,".work","sessions");
+    if(existsSync(sessions)){
+      for(const id of readdirSync(sessions)){
+        for(const name of ["events.jsonl","frames.bin"])unlinkSync(join(sessions,id,name));
+        rmdirSync(join(sessions,id));
+      }
+      rmdirSync(sessions);
+    }
+    for(const f of extras)unlinkSync(join(folder,"out-fast",f));
     for(const f of readdirSync(dir))unlinkSync(join(dir,f));
     for(const f of [...files,"out-fast/server.mjs"])unlinkSync(join(folder,f));
     for(const d of [dir,join(folder,".work"),join(folder,"fast"),join(folder,"out-fast"),folder])rmdirSync(d);
@@ -94,17 +132,19 @@ function setup(t){
   mkdirSync(join(folder,".work","task-metrics"),{recursive:true});
   for(const d of ["fast","out-fast"])mkdirSync(join(folder,d));
   for(const f of files)copyFileSync(join(import.meta.dirname,f),join(folder,f));
+  for(const f of extras)copyFileSync(join(import.meta.dirname,f),join(folder,"out-fast",f));
   writeFileSync(join(folder,"out-fast","server.mjs"),backend);
   const sdk="data:text/javascript,"+encodeURIComponent(`
     import {registerHooks} from "node:module";
     registerHooks({resolve(name,context,next){
-      return next(name.startsWith("./.work/source/node_modules/")?new URL(name,${JSON.stringify(import.meta.url)}).href:name,context)
+      return next(name.startsWith("./.work/source/node_modules/")||name==="./inventory-client.mjs"?
+        new URL(name,${JSON.stringify(import.meta.url)}).href:name,context)
     }});
   `);
-  return async (requests,keepOpen=false,argv=[],expectedExit=0)=>{
+  return async (requests,keepOpen=false,argv=[],expectedExit=0,input=false)=>{
     const child=spawn(process.execPath,["--import",sdk,join(folder,"task-client.mjs"),
       "--game","demo","--task","scan",...argv],{cwd:tmpdir(),windowsHide:true,
-      env:{...process.env,GAME_EXE:"Fixture.exe",GAME_INPUT:"",GAME_SKILLS:"0",TEST_SECRET:"private",
+      env:{...process.env,GAME_EXE:"Fixture.exe",GAME_INPUT:input?"1":"",GAME_SKILLS:"0",TEST_SECRET:"private",
         NODE_OPTIONS:"",NODE_PATH:"",CODEX_THREAD_ID:""},timeout:6000});
     let output="",errors="";
     child.stdout.on("data",chunk=>output+=chunk);
@@ -121,6 +161,19 @@ function setup(t){
     return output.trim().split("\n").map(line=>JSON.parse(line));
   };
 }
+
+test("recording needs explicit opt-in and returns the completed tape ID with actual task RPCs",async t=>{
+  const run=setup(t),calls=[{name:"game_view",args:{}},{finish:true,completed:true}];
+  const normal=await run(calls);
+  assert.equal(normal.at(-1).recording,undefined);
+  const {metrics,recording}=(await run(calls,false,["--record","--record-mib","16"])).at(-1);
+  assert.match(recording.id,/^[0-9a-f]{32}$/);
+  assert.deepEqual([recording.complete,recording.frames,metrics.current.mcpCalls],[true,1,1]);
+  for(const args of [["--record-mib","1"],["--record","--record-mib","8193"]]){
+    const [reply]=await run([],false,args,1);
+    assert.match(reply.error,/--record-mib/);
+  }
+});
 
 test("JSONL requests share a restricted server and finish closes it even with stdin open",async t=>{
   const run=setup(t);
@@ -273,6 +326,45 @@ test("one inventory triage counts its verified cards but no transfers",async t=>
     {finish:true,completed:true}]);
   const {operations,inventoryProfile}=next.metrics.current;
   assert.deepEqual([operations,inventoryProfile.reused,inventoryProfile.resumed],[2,12,1]);
+});
+
+test("sort and review count new readings only, execute counts just the current transfer chunk",async t=>{
+  const run=setup(t);
+  const calls=[{mode:"sort"},{mode:"review"},{mode:"execute",blocked:true},{mode:"execute"},
+    {mode:"execute",resume:"private"}].map(args=>({name:"game_inventory",args}));
+  const m=(await run([...calls,{finish:true,completed:true}])).at(-1).metrics.current;
+  assert.deepEqual([m.mcpCalls,m.mcpInputs,m.observations,m.mcpObservations,m.operations,m.items],
+    [5,5,2,2,12,5]);
+  const p=m.inventoryProfile;
+  assert.deepEqual([p.triage,p.run,p.resumed,p.reused,p.paused,p.partial,p.deferred,p.samples],
+    [2,3,2,5,1,1,2,5]);
+  assert.doesNotMatch(JSON.stringify(m),/private/);
+});
+
+const inventorySort={name:"inventory_sort",args:{name:"cargo",useRoutes:true,chunkSize:1,
+  rules:{protect:["Locked"],classify:[{category:"food",phrases:["Fruit"]}]},watch:{x:1,y:2,width:40,height:30}}};
+test("the local sort requires input and meters the underlying RPCs exactly once",async t=>{
+  const run=setup(t),calls=[inventorySort,{finish:true,completed:true}];
+  const [blocked,off]=await run(calls);
+  assert.match(blocked.error,/unavailable/);
+  assert.equal(off.metrics.current.mcpCalls,0);
+  const [reply,{metrics,recording}]=await run(calls,false,["--record"],0,true);
+  const r=reply.result,m=metrics.current;
+  assert.deepEqual([r.state,r.items,r.held,r.unresolved,r.metrics.rpc,r.metrics.resumes],["partial",2,[3],[4],3,1]);
+  assert.deepEqual([m.mcpCalls,m.items,m.operations,m.inventoryProfile.run,m.inventoryProfile.resumed],[3,2,6,2,1]);
+  assert.deepEqual(Object.keys(m.rpcProfile),["game_inventory"]);
+  assert.equal(recording.complete,true);
+  assert.doesNotMatch(JSON.stringify(metrics),/Parcel|cargo|ticket|inventory_sort/);
+});
+
+test("a queued cancel prevents an automatic transfer even if the survey wins the race",async t=>{
+  const run=setup(t);
+  const [reply,control,last]=await run([inventorySort,cancel,{finish:true,completed:false}],false,[],0,true);
+  assert.equal(reply.result.state,"stopped");
+  assert.equal(reply.result.reason,"cancelled");
+  assert.equal(control.result.workflow,"idle");
+  assert.equal(last.metrics.current.items,0);
+  assert.equal(last.metrics.current.inventoryProfile?.run??0,0);
 });
 
 test("the JSONL client returns checkpoints to the caller but only persists aggregate inventory diagnostics",async t=>{
